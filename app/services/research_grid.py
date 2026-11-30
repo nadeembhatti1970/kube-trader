@@ -58,7 +58,9 @@ def build_variants(spreads: list[float], rsis: list[float],
                    resamples: list[int] | None = None,
                    rankings: list[str] | None = None,
                    relative_strength_bars: list[int] | None = None,
-                   atr_multiples: list[float] | None = None) -> list[dict]:
+                   atr_multiples: list[float] | None = None,
+                   mr_entry_rsis: list[float] | None = None,
+                   mr_deviations: list[float] | None = None) -> list[dict]:
     """Expand every dimension; a None dimension contributes a single default."""
     variants = []
     grid = itertools.product(
@@ -66,9 +68,11 @@ def build_variants(spreads: list[float], rsis: list[float],
         entry_cutoffs or [None], regime_smas or [None], min_holds or [None],
         exit_confirmation_spreads or [None], resamples or [None],
         rankings or [None], relative_strength_bars or [None], atr_multiples or [None],
+        mr_entry_rsis or [None], mr_deviations or [None],
     )
     for (premise, spread, rsi, (fast, slow), style, cutoff, regime_sma, hold,
-         confirm, resample, ranking, rs_back, atr_multiple) in grid:
+         confirm, resample, ranking, rs_back, atr_multiple, mr_rsi,
+         mr_deviation) in grid:
         variant = {
             "min_spread_pct": spread,
             "min_buy_rsi": rsi,
@@ -94,6 +98,10 @@ def build_variants(spreads: list[float], rsis: list[float],
             variant["relative_strength_bars"] = rs_back
         if atr_multiple is not None:
             variant["atr_spread_multiple"] = atr_multiple
+        if mr_rsi is not None:
+            variant["mr_entry_rsi"] = mr_rsi
+        if mr_deviation is not None:
+            variant["mr_deviation_pct"] = mr_deviation
         variants.append(variant)
     return variants
 
@@ -120,6 +128,10 @@ def variant_label(variant: dict) -> str:
         extra += f" rsb{variant['relative_strength_bars']}"
     if float(variant.get("atr_spread_multiple") or 0) > 0:
         extra += f" atr{variant['atr_spread_multiple']:g}"
+    if variant.get("mr_entry_rsi") is not None:
+        extra += f" mr{variant['mr_entry_rsi']:g}"
+    if variant.get("mr_deviation_pct") is not None:
+        extra += f" dev{variant['mr_deviation_pct']:g}"
     return (f"{prefix}{variant['fast_bars']}/{variant['slow_bars']} "
             f"s{variant['min_spread_pct']:g} r{variant['min_buy_rsi']:g}{suffix}"
             f"{cutoff_note}{regime_note}{extra}")
@@ -152,6 +164,10 @@ def _candidate_config(config: dict) -> dict:
         "relative_strength_bars": config.get("relative_strength_bars", 0),
         "atr_spread_multiple": config.get("atr_spread_multiple", 0.0),
         "atr_spread_period": config.get("atr_spread_period", 30),
+        "mr_entry_rsi": config.get("mr_entry_rsi", 30.0),
+        "mr_deviation_pct": config.get("mr_deviation_pct", 0.005),
+        "mr_stop_pct": config.get("mr_stop_pct", 0.0075),
+        "mr_target_pct": config.get("mr_target_pct", 0.005),
     })
     return candidate
 
@@ -365,6 +381,10 @@ def main():
                         help="Comma-separated exit-confirmation spreads, e.g. 0,0.0015")
     parser.add_argument("--resamples", default=None,
                         help="Comma-separated bar sizes in minutes, e.g. 1,5")
+    parser.add_argument("--mr-entry-rsis", default=None,
+                        help="Comma-separated RSI levels for mean-reversion entries")
+    parser.add_argument("--mr-deviations", default=None,
+                        help="Comma-separated VWAP deviations for mean-reversion entries")
     parser.add_argument("--atr-multiples", default=None,
                         help="Comma-separated ATR multiples, e.g. 1.5,2,3: require the "
                              "crossover spread to exceed the symbol's own volatility")
@@ -491,6 +511,8 @@ def main():
             if args.rankings else None,
             _ints(args.relative_strength_bars) if args.relative_strength_bars else None,
             _floats(args.atr_multiples) if args.atr_multiples else None,
+            _floats(args.mr_entry_rsis) if args.mr_entry_rsis else None,
+            _floats(args.mr_deviations) if args.mr_deviations else None,
         )
         benchmark_bars = None
         if args.relative_strength_bars:

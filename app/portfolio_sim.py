@@ -63,6 +63,12 @@ DEFAULT_CONFIG = {
     # a flat percentage; 0 disables and leaves min_spread_pct as the only floor.
     "atr_spread_period": 30,
     "atr_spread_multiple": 0.0,
+    # mean_reversion premise: buy a stretched move below the session VWAP.
+    "mr_entry_rsi": 30.0,
+    "mr_deviation_pct": 0.005,
+    "mr_stop_pct": 0.0075,
+    "mr_target_pct": 0.005,
+    "mr_rsi_period": 14,
     "regime_filter_enabled": False,
     "regime_sma": 200,
     # Chronological in-sample share of the window; the remainder is out-of-sample.
@@ -187,6 +193,51 @@ def signal_score(fast: float | None, slow: float | None, ranking: str,
     return 0.0
 
 
+def _rsi_series(closes: list[float], period: int) -> list[float | None]:
+    """Wilder-style RSI per bar; None until enough history exists."""
+    values: list[float | None] = [None] * len(closes)
+    if period < 1 or len(closes) <= period:
+        return values
+    gains = losses = 0.0
+    for index in range(1, period + 1):
+        change = closes[index] - closes[index - 1]
+        gains += max(change, 0.0)
+        losses += max(-change, 0.0)
+    average_gain = gains / period
+    average_loss = losses / period
+    values[period] = _rsi_from(average_gain, average_loss)
+    for index in range(period + 1, len(closes)):
+        change = closes[index] - closes[index - 1]
+        average_gain = (average_gain * (period - 1) + max(change, 0.0)) / period
+        average_loss = (average_loss * (period - 1) + max(-change, 0.0)) / period
+        values[index] = _rsi_from(average_gain, average_loss)
+    return values
+
+
+def _rsi_from(average_gain: float, average_loss: float) -> float:
+    if average_loss == 0:
+        return 100.0 if average_gain > 0 else 50.0
+    return 100.0 - (100.0 / (1.0 + average_gain / average_loss))
+
+
+def _session_vwap(bars: list[dict]) -> list[float | None]:
+    """Cumulative volume-weighted average price within each trading session."""
+    values: list[float | None] = [None] * len(bars)
+    session = None
+    notional = volume = 0.0
+    for index, bar in enumerate(bars):
+        local = bar["ts"].astimezone(NY).date()
+        if local != session:
+            session = local
+            notional = volume = 0.0
+        weight = float(bar.get("volume") or 0.0)
+        typical = (bar["high"] + bar["low"] + bar["close"]) / 3.0
+        notional += typical * (weight or 1.0)
+        volume += weight or 1.0
+        values[index] = notional / volume if volume else None
+    return values
+
+
 def atr_percentages(bars: list[dict], period: int) -> list[float | None]:
     """Average true range as a share of the close, per bar."""
     if period < 1:
@@ -305,8 +356,22 @@ def _prepare(bars: list[dict], config: dict) -> dict:
                     gap_entry[index] = True
                 current_day = day
             previous_close = bar["close"]
+    mr_entry = [False] * len(bars)
+    vwap_series: list[float | None] = [None] * len(bars)
+    if premise == "mean_reversion":
+        rsi_values = _rsi_series(closes, int(config.get("mr_rsi_period") or 14))
+        vwap_series = _session_vwap(bars)
+        entry_rsi = float(config["mr_entry_rsi"])
+        deviation = float(config["mr_deviation_pct"])
+        for index, bar in enumerate(bars):
+            vwap = vwap_series[index]
+            if vwap is None or rsi_values[index] is None:
+                continue
+            if rsi_values[index] <= entry_rsi and bar["close"] <= vwap * (1.0 - deviation):
+                mr_entry[index] = True
     index_by_ts = {bar["ts"]: index for index, bar in enumerate(bars)}
     return {"bars": bars, "above": above, "confirmed": confirmed, "atr": atr,
+            "mr_entry": mr_entry, "vwap": vwap_series,
             "fast": fast, "slow": slow, "index": index_by_ts,
             "orb_entry": orb_entry, "orb_stops": orb_stops,
             "gap_entry": gap_entry}
@@ -413,8 +478,11 @@ def simulate_portfolio(bars_by_symbol: dict[str, list[dict]], config: dict | Non
     regime_days, regime_above = _regime_lookup(
         regime_bars, int(effective["regime_sma"])) if regime_enabled else ([], [])
     premise = str(effective["premise"])
-    if premise not in {"sma_crossover", "opening_range_breakout", "gap_up"}:
-        raise ValueError("premise must be sma_crossover, opening_range_breakout, or gap_up")
+    if premise not in {"sma_crossover", "opening_range_breakout", "gap_up",
+                       "mean_reversion"}:
+        raise ValueError(
+            "premise must be sma_crossover, opening_range_breakout, gap_up, "
+            "or mean_reversion")
     if premise == "opening_range_breakout" and int(effective["opening_range_minutes"]) < 1:
         raise ValueError("opening_range_minutes must be at least 1")
     if int(effective["resample_minutes"]) < 1:
@@ -581,11 +649,15 @@ def simulate_portfolio(bars_by_symbol: dict[str, list[dict]], config: dict | Non
                 continue
             equity = cash + position_value()
             stop_pct = float(effective["stop_loss_pct"])
+            target_pct = max(float(effective["take_profit_pct"]), stop_pct * 2.0)
+            if premise == "mean_reversion":
+                stop_pct = float(effective["mr_stop_pct"])
+                target_pct = float(effective["mr_target_pct"])
             if event_stop is not None and price > event_stop:
                 # Opening-range breakouts stop at the range low, but never wider
                 # than the configured stop distance.
                 stop_pct = min(max((price - event_stop) / price, 0.003), stop_pct)
-            target_pct = max(float(effective["take_profit_pct"]), stop_pct * 2.0)
+                target_pct = max(float(effective["take_profit_pct"]), stop_pct * 2.0)
             per_share_risk = max(price * stop_pct, 0.01)
             risk_budget = equity * float(effective["max_trade_risk_pct"])
             groups = exposure_by()
@@ -658,6 +730,12 @@ def simulate_portfolio(bars_by_symbol: dict[str, list[dict]], config: dict | Non
                 if frame["gap_entry"][index] and symbol not in positions:
                     pending[symbol] = "buy"
                     pending_scores[symbol] = 0.0
+                continue
+            if premise == "mean_reversion":
+                vwap = frame["vwap"][index]
+                if frame["mr_entry"][index] and symbol not in positions and vwap:
+                    pending[symbol] = "buy"
+                    pending_scores[symbol] = (vwap - bar["close"]) / vwap
                 continue
             above = frame["above"][index]
             if above is None:

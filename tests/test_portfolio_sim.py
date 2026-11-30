@@ -538,3 +538,42 @@ class AtrThresholdTests(unittest.TestCase):
         self.assertEqual(self.gated_trades(0.0), 1)
         self.assertEqual(self.gated_trades(2.0), 0)
 
+class MeanReversionTests(unittest.TestCase):
+    def test_rsi_series_tracks_direction(self):
+        falling = portfolio_sim._rsi_series([100.0 - index for index in range(20)], 14)
+        rising = portfolio_sim._rsi_series([100.0 + index for index in range(20)], 14)
+        self.assertIsNone(falling[13])
+        self.assertLess(falling[-1], 20.0)
+        self.assertGreater(rising[-1], 80.0)
+
+    def test_session_vwap_resets_each_day(self):
+        day1 = datetime(2026, 11, 6, 14, 30, tzinfo=timezone.utc)
+        day2 = datetime(2026, 11, 9, 14, 30, tzinfo=timezone.utc)
+        bars = [
+            {"ts": day1, "high": 101.0, "low": 99.0, "close": 100.0, "volume": 10},
+            {"ts": day1 + timedelta(minutes=1), "high": 111.0, "low": 109.0,
+             "close": 110.0, "volume": 10},
+            {"ts": day2, "high": 201.0, "low": 199.0, "close": 200.0, "volume": 10},
+        ]
+        values = portfolio_sim._session_vwap(bars)
+        self.assertAlmostEqual(values[0], 100.0)
+        self.assertAlmostEqual(values[1], 105.0)
+        self.assertAlmostEqual(values[2], 200.0)
+
+    def reversion_result(self, closes):
+        config = {**BASE, "premise": "mean_reversion", "mr_entry_rsi": 30.0,
+                  "mr_deviation_pct": 0.005, "mr_target_pct": 0.005,
+                  "mr_stop_pct": 0.02, "intraday_allocation_pct": 0.02}
+        return simulate_portfolio({"AAA": bars_from(closes)}, config)
+
+    def test_buys_a_stretched_dip_and_exits_on_the_reversion(self):
+        closes = ([100.0] * 30 + [100.0 - 0.6 * index for index in range(1, 6)]
+                  + [97.0 + 0.6 * index for index in range(1, 16)])
+        result = self.reversion_result(closes)
+        self.assertEqual(result["metrics"]["closed_trades"], 1)
+        self.assertEqual(result["trades"][0]["exit_reason"], "take_profit")
+
+    def test_does_not_buy_a_rising_market(self):
+        closes = [100.0 + 0.5 * index for index in range(60)]
+        self.assertEqual(self.reversion_result(closes)["metrics"]["closed_trades"], 0)
+
