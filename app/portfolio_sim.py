@@ -69,6 +69,11 @@ DEFAULT_CONFIG = {
     "mr_stop_pct": 0.0075,
     "mr_target_pct": 0.005,
     "mr_rsi_period": 14,
+    # next_open: fill at the next bar's open (market). passive_limit: rest at the
+    # signal close and fill only if a later bar trades through it.
+    "entry_fill": "next_open",
+    "passive_offset_pct": 0.0,
+    "passive_timeout_bars": 5,
     "regime_filter_enabled": False,
     "regime_sma": 200,
     # Chronological in-sample share of the window; the remainder is out-of-sample.
@@ -467,6 +472,11 @@ def simulate_portfolio(bars_by_symbol: dict[str, list[dict]], config: dict | Non
     ranking = str(effective["signal_ranking"])
     if ranking not in {"none", "spread", "rsi"}:
         raise ValueError("signal_ranking must be none, spread, or rsi")
+    entry_fill = str(effective["entry_fill"])
+    if entry_fill not in {"next_open", "passive_limit"}:
+        raise ValueError("entry_fill must be next_open or passive_limit")
+    if entry_fill == "passive_limit" and int(effective["passive_timeout_bars"]) < 1:
+        raise ValueError("passive_timeout_bars must be at least 1")
     if float(effective["trailing_stop_pct"]) < 0:
         raise ValueError("trailing_stop_pct cannot be negative")
     if exit_style == "trailing" and float(effective["trailing_stop_pct"]) <= 0:
@@ -505,6 +515,8 @@ def simulate_portfolio(bars_by_symbol: dict[str, list[dict]], config: dict | Non
     positions: dict[str, dict] = {}
     pending: dict[str, str] = {}
     pending_scores: dict[str, float] = {}
+    pending_limits: dict[str, float] = {}
+    pending_age: dict[str, int] = {}
     pending_stops: dict[str, float] = {}
     last_close: dict[str, float] = {}
     equity_points: list[tuple[datetime, float]] = []
@@ -623,13 +635,34 @@ def simulate_portfolio(bars_by_symbol: dict[str, list[dict]], config: dict | Non
             if pending.get(symbol) == "buy"
         ]
         for _, symbol, frame, index in ordered_candidates(candidates, ranking):
+            bar = frame["bars"][index]
+            price = bar["open"]
+            if entry_fill == "passive_limit":
+                limit = pending_limits.get(symbol)
+                if limit is None:
+                    pending.pop(symbol, None)
+                    pending_scores.pop(symbol, None)
+                    continue
+                if bar["open"] <= limit:
+                    price = bar["open"]
+                elif bar["low"] <= limit:
+                    price = limit
+                else:
+                    age = pending_age.get(symbol, 0) + 1
+                    pending_age[symbol] = age
+                    if age >= int(effective["passive_timeout_bars"]):
+                        pending.pop(symbol, None)
+                        pending_scores.pop(symbol, None)
+                        pending_limits.pop(symbol, None)
+                        pending_age.pop(symbol, None)
+                    continue
+                pending_limits.pop(symbol, None)
+                pending_age.pop(symbol, None)
             pending.pop(symbol, None)
             pending_scores.pop(symbol, None)
             event_stop = pending_stops.pop(symbol, None)
             if symbol in positions:
                 continue
-            bar = frame["bars"][index]
-            price = bar["open"]
             if price <= 0:
                 continue
             since_open = _minutes_since_open(moment)
@@ -750,6 +783,8 @@ def simulate_portfolio(bars_by_symbol: dict[str, list[dict]], config: dict | Non
                         frame, index, rs_back, benchmark_returns):
                     continue
                 pending[symbol] = "buy"
+                pending_limits[symbol] = bar["close"] * (1.0 - float(
+                    effective["passive_offset_pct"]))
                 pending_scores[symbol] = signal_score(
                     frame["fast"][index], frame["slow"][index], ranking,
                     rsi([bar["close"] for bar in frame["bars"][:index + 1]][

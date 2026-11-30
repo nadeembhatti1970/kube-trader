@@ -577,3 +577,44 @@ class MeanReversionTests(unittest.TestCase):
         closes = [100.0 + 0.5 * index for index in range(60)]
         self.assertEqual(self.reversion_result(closes)["metrics"]["closed_trades"], 0)
 
+class PassiveEntryTests(unittest.TestCase):
+    def bars(self, after):
+        """30 flat bars then explicit bars: (open, high, low, close) tuples."""
+        start = datetime(2026, 11, 6, 14, 30, tzinfo=timezone.utc)
+        rows = [{"ts": start + timedelta(minutes=i), "open": 100.0, "high": 100.1,
+                 "low": 99.9, "close": 100.0} for i in range(30)]
+        for offset, (o, h, l, c) in enumerate(after, start=30):
+            rows.append({"ts": start + timedelta(minutes=offset), "open": o,
+                         "high": h, "low": l, "close": c})
+        return rows
+
+    def run_fill(self, entry_fill, after, timeout=5):
+        config = {**BASE, "min_spread_pct": 0.0005, "min_buy_rsi": 0.0,
+                  "intraday_allocation_pct": 0.02, "entry_fill": entry_fill,
+                  "passive_timeout_bars": timeout}
+        result = simulate_portfolio({"AAA": self.bars(after)}, config)
+        return result["trades"]
+
+    # Bar 30 is the crossover (close 100.4 = the passive limit); bar 31 dips
+    # through it, then the series runs up to the 4% target.
+    AFTER = [(100.0, 100.6, 100.0, 100.4), (100.6, 101.0, 100.0, 100.9),
+             (102.0, 102.5, 101.8, 102.2), (103.5, 104.0, 103.2, 103.8),
+             (105.0, 105.5, 104.8, 105.2)]
+
+    def test_market_entry_fills_at_the_next_open(self):
+        trades = self.run_fill("next_open", self.AFTER)
+        self.assertEqual(len(trades), 1)
+        self.assertAlmostEqual(trades[0]["entry_price"], 100.6)
+
+    def test_passive_entry_fills_at_the_signal_close(self):
+        trades = self.run_fill("passive_limit", self.AFTER)
+        self.assertEqual(len(trades), 1)
+        self.assertAlmostEqual(trades[0]["entry_price"], 100.4)
+        self.assertEqual(trades[0]["exit_reason"], "take_profit")
+        self.assertAlmostEqual(trades[0]["gross_return_pct"], 4.0, places=2)
+
+    def test_passive_entry_is_dropped_after_the_timeout(self):
+        never_dips = [(100.6, 101.0, 100.5, 100.9), (101.2, 101.6, 101.0, 101.4),
+                      (101.8, 102.2, 101.6, 102.0), (102.4, 102.8, 102.2, 102.6)]
+        self.assertEqual(self.run_fill("passive_limit", never_dips, timeout=2), [])
+
