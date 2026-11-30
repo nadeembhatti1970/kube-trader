@@ -513,3 +513,28 @@ class RelativeStrengthTests(unittest.TestCase):
         self.assertEqual(weak_benchmark["metrics"]["closed_trades"], 0)
         self.assertEqual(strong_benchmark["metrics"]["closed_trades"], 1)
 
+class AtrThresholdTests(unittest.TestCase):
+    def test_atr_percentage_uses_the_true_range(self):
+        bars = [{"high": 101.0, "low": 99.0, "close": 100.0} for _ in range(5)]
+        values = portfolio_sim.atr_percentages(bars, 3)
+        self.assertIsNone(values[0])
+        self.assertIsNone(values[1])
+        self.assertAlmostEqual(values[2], 2.0 / 100.0)
+        self.assertAlmostEqual(values[-1], 2.0 / 100.0)
+
+    def test_atr_percentage_requires_a_period(self):
+        bars = [{"high": 101.0, "low": 99.0, "close": 100.0}]
+        self.assertEqual(portfolio_sim.atr_percentages(bars, 0), [None])
+
+    def gated_trades(self, multiple):
+        closes = [100.0] * 30 + [100.0 + 0.5 * index for index in range(1, 21)]
+        # A 1% half-spread makes this name's ATR about 2% of price.
+        bars = bars_from(closes, spread=0.01)
+        config = {**BASE, "min_spread_pct": 0.0001, "min_buy_rsi": 0.0,
+                  "atr_spread_multiple": multiple, "intraday_allocation_pct": 0.02}
+        return simulate_portfolio({"AAA": bars}, config)["metrics"]["closed_trades"]
+
+    def test_atr_multiple_filters_a_volatile_name(self):
+        self.assertEqual(self.gated_trades(0.0), 1)
+        self.assertEqual(self.gated_trades(2.0), 0)
+

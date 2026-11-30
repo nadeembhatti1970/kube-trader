@@ -12,6 +12,7 @@ Usage:
     python -m app.services.research_grid --fast-slows 5:20,10:40 --persist
 """
 import argparse
+import itertools
 import logging
 
 from app.database import (init_db, latest_account_snapshot, latest_universe_snapshot,
@@ -56,44 +57,44 @@ def build_variants(spreads: list[float], rsis: list[float],
                    exit_confirmation_spreads: list[float] | None = None,
                    resamples: list[int] | None = None,
                    rankings: list[str] | None = None,
-                   relative_strength_bars: list[int] | None = None) -> list[dict]:
+                   relative_strength_bars: list[int] | None = None,
+                   atr_multiples: list[float] | None = None) -> list[dict]:
+    """Expand every dimension; a None dimension contributes a single default."""
     variants = []
-    for premise in premises or ["sma_crossover"]:
-        for spread in spreads:
-            for rsi in rsis:
-                for fast, slow in fast_slows:
-                    for style in exit_styles:
-                        for cutoff in entry_cutoffs or [None]:
-                            for regime_sma in regime_smas or [None]:
-                                for hold in min_holds or [None]:
-                                    for confirm in exit_confirmation_spreads or [None]:
-                                        for resample in resamples or [None]:
-                                            for ranking in rankings or [None]:
-                                              for rs_back in relative_strength_bars or [None]:
-                                                variant = {
-                                                    "min_spread_pct": spread,
-                                                    "min_buy_rsi": rsi,
-                                                    "fast_bars": fast,
-                                                    "slow_bars": slow,
-                                                    "exit_style": style,
-                                                    "premise": premise,
-                                                }
-                                                if cutoff is not None:
-                                                    variant["intraday_entry_cutoff_minutes"] = cutoff
-                                                if regime_sma is not None:
-                                                    variant["regime_filter_enabled"] = regime_sma > 0
-                                                    variant["regime_sma"] = max(regime_sma, 1)
-                                                if hold is not None:
-                                                    variant["min_hold_minutes"] = hold
-                                                if confirm is not None:
-                                                    variant["exit_confirmation_spread_pct"] = confirm
-                                                if resample is not None:
-                                                    variant["resample_minutes"] = resample
-                                                if ranking is not None:
-                                                    variant["signal_ranking"] = ranking
-                                                if rs_back is not None:
-                                                    variant["relative_strength_bars"] = rs_back
-                                                variants.append(variant)
+    grid = itertools.product(
+        premises or ["sma_crossover"], spreads, rsis, fast_slows, exit_styles,
+        entry_cutoffs or [None], regime_smas or [None], min_holds or [None],
+        exit_confirmation_spreads or [None], resamples or [None],
+        rankings or [None], relative_strength_bars or [None], atr_multiples or [None],
+    )
+    for (premise, spread, rsi, (fast, slow), style, cutoff, regime_sma, hold,
+         confirm, resample, ranking, rs_back, atr_multiple) in grid:
+        variant = {
+            "min_spread_pct": spread,
+            "min_buy_rsi": rsi,
+            "fast_bars": fast,
+            "slow_bars": slow,
+            "exit_style": style,
+            "premise": premise,
+        }
+        if cutoff is not None:
+            variant["intraday_entry_cutoff_minutes"] = cutoff
+        if regime_sma is not None:
+            variant["regime_filter_enabled"] = regime_sma > 0
+            variant["regime_sma"] = max(regime_sma, 1)
+        if hold is not None:
+            variant["min_hold_minutes"] = hold
+        if confirm is not None:
+            variant["exit_confirmation_spread_pct"] = confirm
+        if resample is not None:
+            variant["resample_minutes"] = resample
+        if ranking is not None:
+            variant["signal_ranking"] = ranking
+        if rs_back is not None:
+            variant["relative_strength_bars"] = rs_back
+        if atr_multiple is not None:
+            variant["atr_spread_multiple"] = atr_multiple
+        variants.append(variant)
     return variants
 
 
@@ -117,6 +118,8 @@ def variant_label(variant: dict) -> str:
         extra += f" rank{variant['signal_ranking']}"
     if int(variant.get("relative_strength_bars") or 0) > 0:
         extra += f" rsb{variant['relative_strength_bars']}"
+    if float(variant.get("atr_spread_multiple") or 0) > 0:
+        extra += f" atr{variant['atr_spread_multiple']:g}"
     return (f"{prefix}{variant['fast_bars']}/{variant['slow_bars']} "
             f"s{variant['min_spread_pct']:g} r{variant['min_buy_rsi']:g}{suffix}"
             f"{cutoff_note}{regime_note}{extra}")
@@ -147,6 +150,8 @@ def _candidate_config(config: dict) -> dict:
         "regime_sma": config.get("regime_sma", 200),
         "signal_ranking": config.get("signal_ranking", "none"),
         "relative_strength_bars": config.get("relative_strength_bars", 0),
+        "atr_spread_multiple": config.get("atr_spread_multiple", 0.0),
+        "atr_spread_period": config.get("atr_spread_period", 30),
     })
     return candidate
 
@@ -360,6 +365,9 @@ def main():
                         help="Comma-separated exit-confirmation spreads, e.g. 0,0.0015")
     parser.add_argument("--resamples", default=None,
                         help="Comma-separated bar sizes in minutes, e.g. 1,5")
+    parser.add_argument("--atr-multiples", default=None,
+                        help="Comma-separated ATR multiples, e.g. 1.5,2,3: require the "
+                             "crossover spread to exceed the symbol's own volatility")
     parser.add_argument("--relative-strength-bars", default=None,
                         help="Comma-separated lookbacks in bars: a buy also needs the "
                              "symbol to outperform the regime symbol over the window")
@@ -482,6 +490,7 @@ def main():
             [item.strip() for item in args.rankings.split(",") if item.strip()]
             if args.rankings else None,
             _ints(args.relative_strength_bars) if args.relative_strength_bars else None,
+            _floats(args.atr_multiples) if args.atr_multiples else None,
         )
         benchmark_bars = None
         if args.relative_strength_bars:

@@ -59,6 +59,10 @@ DEFAULT_CONFIG = {
     "signal_ranking": "none",
     # Require the symbol to outperform the benchmark over this many bars; 0 disables.
     "relative_strength_bars": 0,
+    # Express the entry separation as a multiple of the symbol's own ATR instead of
+    # a flat percentage; 0 disables and leaves min_spread_pct as the only floor.
+    "atr_spread_period": 30,
+    "atr_spread_multiple": 0.0,
     "regime_filter_enabled": False,
     "regime_sma": 200,
     # Chronological in-sample share of the window; the remainder is out-of-sample.
@@ -183,6 +187,29 @@ def signal_score(fast: float | None, slow: float | None, ranking: str,
     return 0.0
 
 
+def atr_percentages(bars: list[dict], period: int) -> list[float | None]:
+    """Average true range as a share of the close, per bar."""
+    if period < 1:
+        return [None] * len(bars)
+    ranges: list[float] = []
+    values: list[float | None] = []
+    previous_close = None
+    for bar in bars:
+        true_range = bar["high"] - bar["low"]
+        if previous_close is not None:
+            true_range = max(true_range,
+                             abs(bar["high"] - previous_close),
+                             abs(bar["low"] - previous_close))
+        ranges.append(true_range)
+        previous_close = bar["close"]
+        if len(ranges) < period or bar["close"] <= 0:
+            values.append(None)
+            continue
+        window = ranges[-period:]
+        values.append(sum(window) / period / bar["close"])
+    return values
+
+
 def trailing_returns(bars: list[dict], back: int) -> dict:
     """Timestamp -> close change across `back` bars, used for relative strength."""
     returns = {}
@@ -225,6 +252,7 @@ def _prepare(bars: list[dict], config: dict) -> dict:
     slow = _rolling(closes, int(config["slow_bars"]))
     above: list[bool | None] = [None] * len(bars)
     confirmed: list[bool] = [False] * len(bars)
+    atr = atr_percentages(bars, int(config.get("atr_spread_period") or 0))
     for index in range(len(bars)):
         if fast[index] is None or slow[index] is None:
             continue
@@ -232,7 +260,11 @@ def _prepare(bars: list[dict], config: dict) -> dict:
         if index and above[index] and not above[index - 1]:
             spread = (fast[index] - slow[index]) / slow[index] if slow[index] else 0.0
             window = closes[max(0, index - int(config["slow_bars"]) + 1):index + 1]
-            confirmed[index] = (spread >= float(config["min_spread_pct"])
+            floor = float(config["min_spread_pct"])
+            multiple = float(config.get("atr_spread_multiple") or 0.0)
+            if multiple > 0 and atr[index] is not None:
+                floor = max(floor, multiple * atr[index])
+            confirmed[index] = (spread >= floor
                                 and rsi(window) >= float(config["min_buy_rsi"]))
     premise = str(config["premise"])
     orb_entry = [False] * len(bars)
@@ -274,7 +306,7 @@ def _prepare(bars: list[dict], config: dict) -> dict:
                 current_day = day
             previous_close = bar["close"]
     index_by_ts = {bar["ts"]: index for index, bar in enumerate(bars)}
-    return {"bars": bars, "above": above, "confirmed": confirmed,
+    return {"bars": bars, "above": above, "confirmed": confirmed, "atr": atr,
             "fast": fast, "slow": slow, "index": index_by_ts,
             "orb_entry": orb_entry, "orb_stops": orb_stops,
             "gap_entry": gap_entry}
