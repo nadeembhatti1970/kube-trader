@@ -55,7 +55,8 @@ def build_variants(spreads: list[float], rsis: list[float],
                    min_holds: list[float] | None = None,
                    exit_confirmation_spreads: list[float] | None = None,
                    resamples: list[int] | None = None,
-                   rankings: list[str] | None = None) -> list[dict]:
+                   rankings: list[str] | None = None,
+                   relative_strength_bars: list[int] | None = None) -> list[dict]:
     variants = []
     for premise in premises or ["sma_crossover"]:
         for spread in spreads:
@@ -68,6 +69,7 @@ def build_variants(spreads: list[float], rsis: list[float],
                                     for confirm in exit_confirmation_spreads or [None]:
                                         for resample in resamples or [None]:
                                             for ranking in rankings or [None]:
+                                              for rs_back in relative_strength_bars or [None]:
                                                 variant = {
                                                     "min_spread_pct": spread,
                                                     "min_buy_rsi": rsi,
@@ -89,6 +91,8 @@ def build_variants(spreads: list[float], rsis: list[float],
                                                     variant["resample_minutes"] = resample
                                                 if ranking is not None:
                                                     variant["signal_ranking"] = ranking
+                                                if rs_back is not None:
+                                                    variant["relative_strength_bars"] = rs_back
                                                 variants.append(variant)
     return variants
 
@@ -111,6 +115,8 @@ def variant_label(variant: dict) -> str:
         extra += f" rs{variant['resample_minutes']}"
     if variant.get("signal_ranking") not in (None, "none"):
         extra += f" rank{variant['signal_ranking']}"
+    if int(variant.get("relative_strength_bars") or 0) > 0:
+        extra += f" rsb{variant['relative_strength_bars']}"
     return (f"{prefix}{variant['fast_bars']}/{variant['slow_bars']} "
             f"s{variant['min_spread_pct']:g} r{variant['min_buy_rsi']:g}{suffix}"
             f"{cutoff_note}{regime_note}{extra}")
@@ -140,6 +146,7 @@ def _candidate_config(config: dict) -> dict:
         "regime_filter_enabled": config.get("regime_filter_enabled", False),
         "regime_sma": config.get("regime_sma", 200),
         "signal_ranking": config.get("signal_ranking", "none"),
+        "relative_strength_bars": config.get("relative_strength_bars", 0),
     })
     return candidate
 
@@ -148,7 +155,8 @@ def run_grid(bars_by_symbol: dict[str, list[dict]], sectors: dict[str, str],
              base_config: dict, variants: list[dict], *,
              persist: bool = False, min_oos_trades: int = 30,
              confidence: float = 0.95,
-             regime_bars: list[dict] | None = None) -> list[dict]:
+             regime_bars: list[dict] | None = None,
+             benchmark_bars: list[dict] | None = None) -> list[dict]:
     cost = 2.0 * float(base_config["cost_bps_per_side"]) / 100.0
     rows = []
     for variant in variants:
@@ -156,7 +164,9 @@ def run_grid(bars_by_symbol: dict[str, list[dict]], sectors: dict[str, str],
         result = simulate_portfolio(
             bars_by_symbol, config, sectors=sectors,
             validation={"confidence": confidence},
-            regime_bars=regime_bars if config.get("regime_filter_enabled") else None)
+            regime_bars=regime_bars if config.get("regime_filter_enabled") else None,
+            benchmark_bars=benchmark_bars
+            if int(config.get("relative_strength_bars") or 0) > 0 else None)
         out_of_sample = result.get("out_of_sample") or {}
         significance = out_of_sample.get("significance") or {}
         oos_metrics = out_of_sample.get("metrics") or {}
@@ -350,6 +360,9 @@ def main():
                         help="Comma-separated exit-confirmation spreads, e.g. 0,0.0015")
     parser.add_argument("--resamples", default=None,
                         help="Comma-separated bar sizes in minutes, e.g. 1,5")
+    parser.add_argument("--relative-strength-bars", default=None,
+                        help="Comma-separated lookbacks in bars: a buy also needs the "
+                             "symbol to outperform the regime symbol over the window")
     parser.add_argument("--rankings", default=None,
                         help="Comma-separated none, spread, rsi: how contemporaneous "
                              "buy signals compete for limited position slots")
@@ -468,7 +481,15 @@ def main():
             _ints(args.resamples) if args.resamples else None,
             [item.strip() for item in args.rankings.split(",") if item.strip()]
             if args.rankings else None,
+            _ints(args.relative_strength_bars) if args.relative_strength_bars else None,
         )
+        benchmark_bars = None
+        if args.relative_strength_bars:
+            benchmark_bars = recent_bars(args.regime_symbol.upper(), days)
+            if not benchmark_bars:
+                raise SystemExit(
+                    f"No stored minute bars for benchmark {args.regime_symbol}; "
+                    "backfill it first")
         regime_bars = None
         if any(sma > 0 for sma in (intraday_regime_smas or [])):
             regime_bars = recent_daily_bars(
@@ -487,7 +508,7 @@ def main():
             bars_by_symbol, sectors, base_config, variants,
             persist=args.persist, min_oos_trades=args.min_oos_trades,
             confidence=settings.validation_confidence,
-            regime_bars=regime_bars)
+            regime_bars=regime_bars, benchmark_bars=benchmark_bars)
 
     print_table(rows)
     promoted = [row for row in rows if row["validated"]]

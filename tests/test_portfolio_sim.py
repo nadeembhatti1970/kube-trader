@@ -482,3 +482,34 @@ class SignalRankingTests(unittest.TestCase):
 
     def test_first_symbol_wins_without_ranking(self):
         self.assertEqual(self.ranked_entry("none"), ["AAA"])
+
+class RelativeStrengthTests(unittest.TestCase):
+    def test_trailing_returns_use_the_lookback(self):
+        bars = [{"ts": index, "close": 100.0 + index} for index in range(5)]
+        returns = portfolio_sim.trailing_returns(bars, 2)
+        self.assertEqual(sorted(returns), [2, 3, 4])
+        self.assertAlmostEqual(returns[2], 102 / 100 - 1)
+
+    def test_relative_strength_requires_outperformance(self):
+        bars = [{"ts": i, "close": close} for i, close in enumerate([100.0, 100.5, 101.5])]
+        frame = {"bars": bars}
+        benchmark = {2: 0.01}
+        self.assertTrue(portfolio_sim.relative_strength_ok(frame, 2, 2, benchmark))
+        self.assertFalse(portfolio_sim.relative_strength_ok(frame, 2, 2, {2: 0.05}))
+        self.assertFalse(portfolio_sim.relative_strength_ok(frame, 2, 2, {}))
+        self.assertFalse(portfolio_sim.relative_strength_ok(frame, 1, 2, benchmark))
+
+    def test_relative_strength_gate_filters_entries(self):
+        closes = [100.0] * 30 + [100.0 + index for index in range(1, 21)]
+        symbol = bars_from(closes)
+        benchmark_up = bars_from([100.0 * (1.01 ** index) for index in range(len(closes))])
+        benchmark_flat = bars_from([100.0] * len(closes))
+        base = {**BASE, "min_spread_pct": 0.001, "min_buy_rsi": 0.0,
+                "relative_strength_bars": 10, "intraday_allocation_pct": 0.02}
+        weak_benchmark = simulate_portfolio(
+            {"AAA": symbol}, base, benchmark_bars=benchmark_up)
+        strong_benchmark = simulate_portfolio(
+            {"AAA": symbol}, base, benchmark_bars=benchmark_flat)
+        self.assertEqual(weak_benchmark["metrics"]["closed_trades"], 0)
+        self.assertEqual(strong_benchmark["metrics"]["closed_trades"], 1)
+

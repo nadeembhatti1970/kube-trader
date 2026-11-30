@@ -57,6 +57,8 @@ DEFAULT_CONFIG = {
     # none: fill free slots in symbol order; spread/rsi: prefer the strongest
     # contemporaneous signal when more candidates exist than free slots.
     "signal_ranking": "none",
+    # Require the symbol to outperform the benchmark over this many bars; 0 disables.
+    "relative_strength_bars": 0,
     "regime_filter_enabled": False,
     "regime_sma": 200,
     # Chronological in-sample share of the window; the remainder is out-of-sample.
@@ -179,6 +181,35 @@ def signal_score(fast: float | None, slow: float | None, ranking: str,
     if ranking == "spread" and fast is not None and slow:
         return (float(fast) - float(slow)) / float(slow)
     return 0.0
+
+
+def trailing_returns(bars: list[dict], back: int) -> dict:
+    """Timestamp -> close change across `back` bars, used for relative strength."""
+    returns = {}
+    if back < 1:
+        return returns
+    for index in range(back, len(bars)):
+        previous = bars[index - back]["close"]
+        if previous > 0:
+            returns[bars[index]["ts"]] = bars[index]["close"] / previous - 1.0
+    return returns
+
+
+def relative_strength_ok(frame: dict, index: int, back: int,
+                         benchmark_returns: dict) -> bool:
+    """A buy needs the symbol to outperform the benchmark over the same window."""
+    if back < 1:
+        return True
+    if index < back:
+        return False
+    previous = frame["bars"][index - back]["close"]
+    if previous <= 0:
+        return False
+    symbol_return = frame["bars"][index]["close"] / previous - 1.0
+    benchmark_return = benchmark_returns.get(frame["bars"][index]["ts"])
+    if benchmark_return is None:
+        return False
+    return symbol_return > benchmark_return
 
 
 def ordered_candidates(candidates: list[tuple], ranking: str) -> list[tuple]:
@@ -314,7 +345,8 @@ def _trade_summary(trades: list[dict]) -> dict:
 def simulate_portfolio(bars_by_symbol: dict[str, list[dict]], config: dict | None = None,
                        sectors: dict[str, str] | None = None,
                        validation: dict | None = None,
-                       regime_bars: list[dict] | None = None) -> dict:
+                       regime_bars: list[dict] | None = None,
+                       benchmark_bars: list[dict] | None = None) -> dict:
     """Run one portfolio simulation over every supplied symbol.
 
     Signals are evaluated on bar closes, entries and signal exits fill at the next
@@ -342,6 +374,9 @@ def simulate_portfolio(bars_by_symbol: dict[str, list[dict]], config: dict | Non
         raise ValueError("trailing_stop_pct cannot be negative")
     if exit_style == "trailing" and float(effective["trailing_stop_pct"]) <= 0:
         raise ValueError("trailing exit_style requires trailing_stop_pct > 0")
+    rs_back = int(effective.get("relative_strength_bars") or 0)
+    benchmark_returns = (trailing_returns(benchmark_bars or [], rs_back)
+                         if rs_back > 0 else {})
     regime_enabled = bool(effective["regime_filter_enabled"])
     regime_days, regime_above = _regime_lookup(
         regime_bars, int(effective["regime_sma"])) if regime_enabled else ([], [])
@@ -600,6 +635,9 @@ def simulate_portfolio(bars_by_symbol: dict[str, list[dict]], config: dict | Non
                 continue
             if above and not previous:
                 if not frame["confirmed"][index]:
+                    continue
+                if rs_back and not relative_strength_ok(
+                        frame, index, rs_back, benchmark_returns):
                     continue
                 pending[symbol] = "buy"
                 pending_scores[symbol] = signal_score(
