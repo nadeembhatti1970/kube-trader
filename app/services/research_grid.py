@@ -54,7 +54,8 @@ def build_variants(spreads: list[float], rsis: list[float],
                    regime_smas: list[int] | None = None,
                    min_holds: list[float] | None = None,
                    exit_confirmation_spreads: list[float] | None = None,
-                   resamples: list[int] | None = None) -> list[dict]:
+                   resamples: list[int] | None = None,
+                   rankings: list[str] | None = None) -> list[dict]:
     variants = []
     for premise in premises or ["sma_crossover"]:
         for spread in spreads:
@@ -66,26 +67,29 @@ def build_variants(spreads: list[float], rsis: list[float],
                                 for hold in min_holds or [None]:
                                     for confirm in exit_confirmation_spreads or [None]:
                                         for resample in resamples or [None]:
-                                            variant = {
-                                                "min_spread_pct": spread,
-                                                "min_buy_rsi": rsi,
-                                                "fast_bars": fast,
-                                                "slow_bars": slow,
-                                                "exit_style": style,
-                                                "premise": premise,
-                                            }
-                                            if cutoff is not None:
-                                                variant["intraday_entry_cutoff_minutes"] = cutoff
-                                            if regime_sma is not None:
-                                                variant["regime_filter_enabled"] = regime_sma > 0
-                                                variant["regime_sma"] = max(regime_sma, 1)
-                                            if hold is not None:
-                                                variant["min_hold_minutes"] = hold
-                                            if confirm is not None:
-                                                variant["exit_confirmation_spread_pct"] = confirm
-                                            if resample is not None:
-                                                variant["resample_minutes"] = resample
-                                            variants.append(variant)
+                                            for ranking in rankings or [None]:
+                                                variant = {
+                                                    "min_spread_pct": spread,
+                                                    "min_buy_rsi": rsi,
+                                                    "fast_bars": fast,
+                                                    "slow_bars": slow,
+                                                    "exit_style": style,
+                                                    "premise": premise,
+                                                }
+                                                if cutoff is not None:
+                                                    variant["intraday_entry_cutoff_minutes"] = cutoff
+                                                if regime_sma is not None:
+                                                    variant["regime_filter_enabled"] = regime_sma > 0
+                                                    variant["regime_sma"] = max(regime_sma, 1)
+                                                if hold is not None:
+                                                    variant["min_hold_minutes"] = hold
+                                                if confirm is not None:
+                                                    variant["exit_confirmation_spread_pct"] = confirm
+                                                if resample is not None:
+                                                    variant["resample_minutes"] = resample
+                                                if ranking is not None:
+                                                    variant["signal_ranking"] = ranking
+                                                variants.append(variant)
     return variants
 
 
@@ -105,6 +109,8 @@ def variant_label(variant: dict) -> str:
         extra += f" conf{variant['exit_confirmation_spread_pct']:g}"
     if int(variant.get("resample_minutes") or 1) > 1:
         extra += f" rs{variant['resample_minutes']}"
+    if variant.get("signal_ranking") not in (None, "none"):
+        extra += f" rank{variant['signal_ranking']}"
     return (f"{prefix}{variant['fast_bars']}/{variant['slow_bars']} "
             f"s{variant['min_spread_pct']:g} r{variant['min_buy_rsi']:g}{suffix}"
             f"{cutoff_note}{regime_note}{extra}")
@@ -133,6 +139,7 @@ def _candidate_config(config: dict) -> dict:
         "intraday_flatten_minutes": config.get("intraday_flatten_minutes"),
         "regime_filter_enabled": config.get("regime_filter_enabled", False),
         "regime_sma": config.get("regime_sma", 200),
+        "signal_ranking": config.get("signal_ranking", "none"),
     })
     return candidate
 
@@ -343,6 +350,9 @@ def main():
                         help="Comma-separated exit-confirmation spreads, e.g. 0,0.0015")
     parser.add_argument("--resamples", default=None,
                         help="Comma-separated bar sizes in minutes, e.g. 1,5")
+    parser.add_argument("--rankings", default=None,
+                        help="Comma-separated none, spread, rsi: how contemporaneous "
+                             "buy signals compete for limited position slots")
     parser.add_argument("--entry-cutoffs", default=None,
                         help="Comma-separated minutes before the close after which no "
                              "new intraday entry is allowed, e.g. 240 stops at 12:00 ET")
@@ -456,6 +466,8 @@ def main():
             _floats(args.min_holds) if args.min_holds else None,
             _floats(args.exit_confirmations) if args.exit_confirmations else None,
             _ints(args.resamples) if args.resamples else None,
+            [item.strip() for item in args.rankings.split(",") if item.strip()]
+            if args.rankings else None,
         )
         regime_bars = None
         if any(sma > 0 for sma in (intraday_regime_smas or [])):

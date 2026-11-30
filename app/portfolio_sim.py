@@ -54,6 +54,9 @@ DEFAULT_CONFIG = {
     "gap_up_pct": 0.005,
     # Block new entries while the regime symbol's prior completed daily close is
     # at or below its moving average, mirroring the live daily-sleeve filter.
+    # none: fill free slots in symbol order; spread/rsi: prefer the strongest
+    # contemporaneous signal when more candidates exist than free slots.
+    "signal_ranking": "none",
     "regime_filter_enabled": False,
     "regime_sma": 200,
     # Chronological in-sample share of the window; the remainder is out-of-sample.
@@ -166,6 +169,23 @@ def _resample(bars: list[dict], minutes: int) -> list[dict]:
         item["low"] = min(item["low"], bar["low"])
         item["close"] = bar["close"]
     return [buckets[key] for key in sorted(buckets)]
+
+
+def signal_score(fast: float | None, slow: float | None, ranking: str,
+                 rsi_value: float | None = None) -> float:
+    """Rank contemporaneous buy signals; higher is better."""
+    if ranking == "rsi":
+        return float(rsi_value or 0.0)
+    if ranking == "spread" and fast is not None and slow:
+        return (float(fast) - float(slow)) / float(slow)
+    return 0.0
+
+
+def ordered_candidates(candidates: list[tuple], ranking: str) -> list[tuple]:
+    """Highest score first when ranking is enabled, stable symbol order otherwise."""
+    if ranking == "none":
+        return candidates
+    return sorted(candidates, key=lambda item: (-item[0], item[1]))
 
 
 def _prepare(bars: list[dict], config: dict) -> dict:
@@ -315,6 +335,9 @@ def simulate_portfolio(bars_by_symbol: dict[str, list[dict]], config: dict | Non
     exit_style = str(effective["exit_style"])
     if exit_style not in {"signal", "protective_only", "trailing"}:
         raise ValueError("exit_style must be signal, protective_only, or trailing")
+    ranking = str(effective["signal_ranking"])
+    if ranking not in {"none", "spread", "rsi"}:
+        raise ValueError("signal_ranking must be none, spread, or rsi")
     if float(effective["trailing_stop_pct"]) < 0:
         raise ValueError("trailing_stop_pct cannot be negative")
     if exit_style == "trailing" and float(effective["trailing_stop_pct"]) <= 0:
@@ -346,6 +369,7 @@ def simulate_portfolio(bars_by_symbol: dict[str, list[dict]], config: dict | Non
     cash = float(effective["starting_equity"])
     positions: dict[str, dict] = {}
     pending: dict[str, str] = {}
+    pending_scores: dict[str, float] = {}
     pending_stops: dict[str, float] = {}
     last_close: dict[str, float] = {}
     equity_points: list[tuple[datetime, float]] = []
@@ -456,11 +480,16 @@ def simulate_portfolio(bars_by_symbol: dict[str, list[dict]], config: dict | Non
                     item["stop_price"] = ratcheted
                     item["stop_reason"] = "trailing_stop"
 
-        # Entries from the previous bar's signal.
-        for symbol, frame, index in active:
-            if pending.get(symbol) != "buy":
-                continue
+        # Entries from the previous bar's signal. When several symbols queued a
+        # buy at the same bar and slots are scarce, ranking decides who gets one.
+        candidates = [
+            (pending_scores.get(symbol, 0.0), symbol, frame, index)
+            for symbol, frame, index in active
+            if pending.get(symbol) == "buy"
+        ]
+        for _, symbol, frame, index in ordered_candidates(candidates, ranking):
             pending.pop(symbol, None)
+            pending_scores.pop(symbol, None)
             event_stop = pending_stops.pop(symbol, None)
             if symbol in positions:
                 continue
@@ -555,11 +584,13 @@ def simulate_portfolio(bars_by_symbol: dict[str, list[dict]], config: dict | Non
             if premise == "opening_range_breakout":
                 if frame["orb_entry"][index] and symbol not in positions:
                     pending[symbol] = "buy"
+                    pending_scores[symbol] = 0.0
                     pending_stops[symbol] = frame["orb_stops"][index]
                 continue
             if premise == "gap_up":
                 if frame["gap_entry"][index] and symbol not in positions:
                     pending[symbol] = "buy"
+                    pending_scores[symbol] = 0.0
                 continue
             above = frame["above"][index]
             if above is None:
@@ -571,6 +602,10 @@ def simulate_portfolio(bars_by_symbol: dict[str, list[dict]], config: dict | Non
                 if not frame["confirmed"][index]:
                     continue
                 pending[symbol] = "buy"
+                pending_scores[symbol] = signal_score(
+                    frame["fast"][index], frame["slow"][index], ranking,
+                    rsi([bar["close"] for bar in frame["bars"][:index + 1]][
+                        -int(effective["slow_bars"]):]))
             elif not above and previous:
                 # Holding filters are applied when the pending sell is executed so
                 # the exit can retry on later bars instead of being lost.

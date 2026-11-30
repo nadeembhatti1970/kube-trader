@@ -448,3 +448,37 @@ class RegimeFilterTests(unittest.TestCase):
             days, above, datetime(2026, 11, 6).date()))
         self.assertFalse(portfolio_sim._regime_allows(
             days, above, datetime(2026, 11, 3).date()))
+
+class SignalRankingTests(unittest.TestCase):
+    def test_scores_prefer_wider_spreads_and_higher_rsi(self):
+        self.assertAlmostEqual(portfolio_sim.signal_score(101.0, 100.0, "spread"), 0.01)
+        self.assertEqual(portfolio_sim.signal_score(101.0, 100.0, "none"), 0.0)
+        self.assertEqual(portfolio_sim.signal_score(None, 100.0, "spread"), 0.0)
+        self.assertEqual(portfolio_sim.signal_score(101.0, 100.0, "rsi", 72.0), 72.0)
+        self.assertEqual(portfolio_sim.signal_score(101.0, 100.0, "rsi", None), 0.0)
+
+    def test_ordering_is_stable_without_ranking(self):
+        candidates = [(0.0, "BBB", None, 0), (0.0, "AAA", None, 0)]
+        self.assertEqual([c[1] for c in portfolio_sim.ordered_candidates(candidates, "none")],
+                         ["BBB", "AAA"])
+        self.assertEqual([c[1] for c in portfolio_sim.ordered_candidates(candidates, "spread")],
+                         ["AAA", "BBB"])
+
+    def ranked_entry(self, ranking):
+        # Both cross up on the same bar; only the weakened path differs, then both
+        # roll over so the chosen position closes and appears in the trade list.
+        weak = ([100.0] * 30 + [100.0 + 0.1 * index for index in range(1, 11)]
+                + [101.0 - 0.5 * index for index in range(1, 21)])
+        strong = ([100.0] * 30 + [100.0 + 1.0 * index for index in range(1, 11)]
+                  + [110.0 - 2.0 * index for index in range(1, 21)])
+        config = {**BASE, "min_spread_pct": 0.0001, "min_buy_rsi": 0.0,
+                  "max_open_positions": 1, "signal_ranking": ranking,
+                  "intraday_allocation_pct": 0.02}
+        result = simulate_portfolio({"AAA": bars_from(weak), "BBB": bars_from(strong)}, config)
+        return [trade["symbol"] for trade in result["trades"]]
+
+    def test_strongest_signal_wins_a_single_slot(self):
+        self.assertEqual(self.ranked_entry("spread"), ["BBB"])
+
+    def test_first_symbol_wins_without_ranking(self):
+        self.assertEqual(self.ranked_entry("none"), ["AAA"])
