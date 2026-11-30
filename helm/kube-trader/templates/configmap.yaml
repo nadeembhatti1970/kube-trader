@@ -23,6 +23,7 @@ data:
   CORE_INDEX_ENABLED: {{ .Values.config.coreIndexEnabled | quote }}
   CORE_INDEX_SYMBOL: {{ .Values.config.coreIndexSymbol | quote }}
   CORE_INDEX_PCT: {{ .Values.config.coreIndexPct | quote }}
+  CORE_INDEX_RISK_ON_PCT: {{ .Values.config.coreIndexRiskOnPct | quote }}
   CORE_INDEX_REBALANCE_BAND_PCT: {{ .Values.config.coreIndexRebalanceBandPct | quote }}
   CORE_INDEX_MIN_TRADE_NOTIONAL: {{ .Values.config.coreIndexMinTradeNotional | quote }}
   REGIME_FILTER_ENABLED: {{ .Values.config.regimeFilterEnabled | quote }}

@@ -61,25 +61,29 @@ def daily_bars_for_signal(symbol: str) -> list[dict]:
         return []
 
 
-def regime_allows_entry() -> bool:
-    """Block new daily entries while the regime symbol is below its SMA.
+def market_regime_is_risk_on() -> bool:
+    """True when the regime symbol's prior completed close is above its SMA.
 
     Uses completed daily bars and fails closed when the regime cannot be evaluated.
     """
-    if not settings.regime_filter_enabled:
-        return True
     try:
         bars = daily_bars_for_signal(settings.regime_symbol.upper())
         closes = [float(bar["close"]) for bar in bars]
         period = settings.regime_sma
         if len(closes) < period + 1:
-            log.warning("Regime history for %s is too short; blocking new daily entries",
-                        settings.regime_symbol)
+            log.warning("Regime history for %s is too short", settings.regime_symbol)
             return False
         return closes[-1] > sum(closes[-period:]) / period
     except Exception:
-        log.exception("Unable to evaluate the market regime; blocking new daily entries")
+        log.exception("Unable to evaluate the market regime")
         return False
+
+
+def regime_allows_entry() -> bool:
+    """Block new daily entries while the regime symbol is below its SMA."""
+    if not settings.regime_filter_enabled:
+        return True
+    return market_regime_is_risk_on()
 
 
 def daily_strategy_state(bars: list[dict], pool: str) -> tuple[bool, bool, float]:

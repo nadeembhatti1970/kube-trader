@@ -50,6 +50,7 @@ class Settings(BaseSettings):
     core_index_enabled: bool = False
     core_index_symbol: str = "SPY"
     core_index_pct: float = 0.0
+    core_index_risk_on_pct: float = 0.0
     core_index_rebalance_band_pct: float = 0.05
     core_index_min_trade_notional: float = 500.0
     regime_filter_enabled: bool = False

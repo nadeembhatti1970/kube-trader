@@ -58,6 +58,7 @@ Alpaca's `StockDataStream` supplies minute bars. The configured feed defaults to
 | `CORE_ALLOCATION_PCT` | `0.50` | Core virtual pool target |
 | `CORE_INDEX_ENABLED` / `CORE_INDEX_SYMBOL` / `CORE_INDEX_PCT` | `false` / `SPY` / `0` | Passive index sleeve: fixed share of equity, no stop or trend exit |
 | `CORE_INDEX_REBALANCE_BAND_PCT` / `CORE_INDEX_MIN_TRADE_NOTIONAL` | `0.05` / `500` | Rebalance band and minimum order size |
+| `CORE_INDEX_RISK_ON_PCT` | `0` | Elevated sleeve share while the regime symbol is above its SMA; `0` disables phasing |
 | `REGIME_FILTER_ENABLED` / `REGIME_SYMBOL` / `REGIME_SMA` | `false` / `SPY` / `200` | Block new daily buys while the regime is risk-off |
 | `DAILY_VALIDATION_MANDATE` | `relative` | Mandate for the swing/core validation record |
 | `SIGNAL_FAST_BARS` / `SIGNAL_SLOW_BARS` | `5` / `20` | SMA periods measured in minute bars |
@@ -80,7 +81,7 @@ Alpaca's `StockDataStream` supplies minute bars. The configured feed defaults to
 | `ALERT_WEBHOOK_URL` | empty | Optional receiver for generic JSON breaker alerts |
 | `POSTGRES_DSN` / `REDIS_URL` | local defaults | Persistence and event-broker connections |
 
-The three allocation percentages must be nonnegative and sum to `1.0`. The optional passive core index sleeve holds `CORE_INDEX_PCT` of equity in `CORE_INDEX_SYMBOL`, rebalances only outside the band and minimum order size, has no protective stop or trend exit, is excluded from active entries, and counts against the core pool. Never commit real values to `.env.example` or Helm values.
+The three allocation percentages must be nonnegative and sum to `1.0`. The optional passive core index sleeve holds `CORE_INDEX_PCT` of equity in `CORE_INDEX_SYMBOL`, rebalances only outside the band and minimum order size, has no protective stop or trend exit, is excluded from active entries, and counts against the core pool. Setting `CORE_INDEX_RISK_ON_PCT` above `CORE_INDEX_PCT` phases the sleeve: the elevated share applies while `REGIME_SYMBOL`'s prior completed close is above `REGIME_SMA`, and the base share otherwise, so a flip to risk-off sells the excess. Never commit real values to `.env.example` or Helm values.
 
 ## Signal and backtest behavior
 

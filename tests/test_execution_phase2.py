@@ -230,6 +230,35 @@ class CoreIndexSleeveTests(unittest.TestCase):
         self.assertAlmostEqual(float(request.qty), 10.0)
         self.assertEqual(trades[0]["side"], "sell")
 
+    def test_phased_target_uses_the_regime(self):
+        with patch.multiple(execution.settings, core_index_pct=0.40,
+                            core_index_risk_on_pct=0.50), \
+                patch.object(execution, "market_regime_is_risk_on", return_value=True):
+            execution.CORE_TARGET["value"] = None
+            self.assertAlmostEqual(execution.core_index_target_pct(), 0.50)
+        with patch.multiple(execution.settings, core_index_pct=0.40,
+                            core_index_risk_on_pct=0.50), \
+                patch.object(execution, "market_regime_is_risk_on", return_value=False):
+            execution.CORE_TARGET["value"] = None
+            self.assertAlmostEqual(execution.core_index_target_pct(), 0.40)
+
+    def test_phasing_is_off_when_the_elevated_share_is_not_higher(self):
+        with patch.multiple(execution.settings, core_index_pct=0.30,
+                            core_index_risk_on_pct=0.0), \
+                patch.object(execution, "market_regime_is_risk_on") as regime:
+            self.assertAlmostEqual(execution.core_index_target_pct(), 0.30)
+        regime.assert_not_called()
+
+    def test_buys_toward_the_elevated_target_in_a_risk_on_regime(self):
+        with patch.object(execution, "market_regime_is_risk_on", return_value=True), \
+                patch.object(execution.settings, "core_index_risk_on_pct", 0.50), \
+                patch.object(execution.settings, "core_index_pct", 0.40):
+            execution.CORE_TARGET["value"] = None
+            client, trades = self.run_sleeve(100_000, 100_000, [])
+        self.assertEqual(len(client.requests), 1)
+        self.assertAlmostEqual(float(client.requests[0].notional), 50_000.0)
+        self.assertEqual(trades[0]["side"], "buy")
+
     def test_disabled_or_closed_market_does_nothing(self):
         client, trades = self.run_sleeve(
             100_000, 100_000, [], core_index_enabled=False)

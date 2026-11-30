@@ -34,6 +34,7 @@ from app.database import (bot_origin_symbols, broker_activity_sync_status,
                           update_broker_activity_sync, update_latest_account_orders,
                           update_order)
 from app.portfolio_daily_sim import daily_config, daily_validation_params
+from app.services.signals import market_regime_is_risk_on
 from app.settings import get_settings, strategy_config
 from app.streams import SIGNAL_STREAM, client, ensure_group, read_group
 from app.trade_accounting import (build_realized_trade_report, reconcile_open_quantities,
@@ -55,6 +56,8 @@ SESSION_BASELINE = {"session_date": None, "value": None}
 SNAPSHOT_MIN_SECONDS = 30.0
 SNAPSHOT_LOCK = threading.Lock()
 SNAPSHOT = {"captured_at": 0.0}
+# Last phased sleeve target, so a steady regime does not log every reconcile.
+CORE_TARGET = {"value": None}
 # Fractionability is static per asset, so one lookup per symbol is enough.
 FRACTIONABLE_LOCK = threading.Lock()
 FRACTIONABLE: dict[str, bool] = {}
@@ -527,6 +530,24 @@ def flatten_intraday_positions(client_api: TradingClient, positions) -> list[str
     return closed
 
 
+def core_index_target_pct() -> float:
+    """Base sleeve share, or the elevated share while the market regime is risk-on."""
+    elevated = settings.core_index_risk_on_pct
+    if elevated <= settings.core_index_pct:
+        return settings.core_index_pct
+    try:
+        risk_on = market_regime_is_risk_on()
+    except Exception:
+        log.exception("Unable to evaluate the regime for the core index sleeve")
+        risk_on = False
+    target = elevated if risk_on else settings.core_index_pct
+    if CORE_TARGET["value"] != target:
+        CORE_TARGET["value"] = target
+        log.warning("Core index sleeve target is now %.0f%% (%s regime)",
+                    target * 100, "risk-on" if risk_on else "risk-off")
+    return target
+
+
 def rebalance_core_index(client_api: TradingClient, account, positions) -> list[dict]:
     """Track the passive core index sleeve toward its target within a band.
 
@@ -543,7 +564,8 @@ def rebalance_core_index(client_api: TradingClient, account, positions) -> list[
         log.exception("Unable to read the clock for the core index sleeve")
         return []
     equity = float(account.equity)
-    target = equity * settings.core_index_pct
+    target_pct = core_index_target_pct()
+    target = equity * target_pct
     if target <= 0:
         return []
     position = next((item for item in positions if item.symbol == symbol), None)
@@ -612,8 +634,9 @@ def rebalance_core_index(client_api: TradingClient, account, positions) -> list[
     )
     trades.append({"symbol": symbol, "side": side, "amount": amount})
     log.warning(
-        "Core index sleeve %s %s: target %.2f, current %.2f, amount %.2f",
-        "bought" if side == "buy" else "sold", symbol, target, current_value, amount)
+        "Core index sleeve %s %s: target %.2f%% (%.2f), current %.2f, amount %.2f",
+        "bought" if side == "buy" else "sold", symbol, target_pct * 100, target,
+        current_value, amount)
     return trades
 
 
@@ -730,6 +753,8 @@ def reconcile(client_api: TradingClient):
                     "time_in_force": tif,
                 })
 
+    sleeve_target = (core_index_target_pct()
+                     if settings.core_index_enabled else 0.0)
     broker_positions = []
     stop_gaps = []
     orphaned_stops = orphaned_protective_stops(open_orders, positions)
@@ -879,13 +904,13 @@ def reconcile(client_api: TradingClient):
              "core_index_sleeve": {
                  "enabled": settings.core_index_enabled,
                  "symbol": settings.core_index_symbol.upper(),
-                 "target_pct": settings.core_index_pct,
-                 "target_equity": (equity * settings.core_index_pct
+                 "target_pct": sleeve_target,
+                 "target_equity": (equity * sleeve_target
                                    if settings.core_index_enabled else 0.0),
                  "exposure": core_index_exposure,
                  "utilization_pct": (
-                     core_index_exposure / (equity * settings.core_index_pct) * 100
-                     if settings.core_index_enabled and equity and settings.core_index_pct
+                     core_index_exposure / (equity * sleeve_target) * 100
+                     if settings.core_index_enabled and equity and sleeve_target
                      else None),
              },
              "warnings": warnings,
