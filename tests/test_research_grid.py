@@ -1,16 +1,19 @@
 import unittest
+from datetime import date
 from unittest.mock import patch
 
 from app.services import research_grid
 
 
 def fake_result(oos_mean, n, ci_low, ci_high, pf=1.2,
-                excess_above_zero=True):
+                excess_above_zero=True, deflated_passes=True):
     return {
         "out_of_sample": {
             "significance": {
                 "n": n, "mean": oos_mean, "ci_low": ci_low, "ci_high": ci_high,
                 "ci_above_zero": ci_low is not None and ci_low > 0,
+                "deflated": {"passes": deflated_passes, "trials": 2,
+                             "probability": 0.99 if deflated_passes else 0.80},
             },
             "metrics": {"profit_factor": pf, "total_return_pct": 0.1,
                         "average_exposure_pct": 0.5},
@@ -114,6 +117,15 @@ class RunGridTests(unittest.TestCase):
         self.assertAlmostEqual(rows[1]["oos_gross_pct"], 0.00)
         self.assertTrue(rows[0]["validated"])
         self.assertFalse(rows[1]["validated"])
+
+    def test_deflated_significance_blocks_a_grid_winner(self):
+        with patch.object(research_grid, "simulate_portfolio",
+                          return_value=fake_result(0.20, 40, 0.05, 0.40,
+                                                   deflated_passes=False)):
+            rows = research_grid.run_grid(
+                {"AAPL": []}, {}, BASE, self.variants(), min_oos_trades=30)
+
+        self.assertFalse(rows[0]["validated"])
 
     def test_minimum_oos_trade_count_blocks_promotion(self):
         with patch.object(research_grid, "simulate_portfolio",
@@ -219,3 +231,28 @@ class DailyGridTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class PointInTimeUniverseTests(unittest.TestCase):
+    def rows(self, volume):
+        return [{"time": f"2026-11-{day:02d}", "close": 100.0, "volume": volume}
+                for day in range(1, 21)]
+
+    def test_screen_is_evaluated_per_session(self):
+        from app.settings import Settings
+        settings = Settings(_env_file=None)
+        with patch("app.database.recent_daily_bars",
+                   side_effect=lambda symbol, _days: self.rows(
+                       2_000_000 if symbol == "AAPL" else 1_000)):
+            allowed = research_grid.point_in_time_universe(["AAPL", "TINY"], 700, settings)
+
+        self.assertEqual(allowed[date(2026, 11, 20)], {"AAPL"})
+        self.assertNotIn("TINY", allowed[date(2026, 11, 20)])
+        self.assertNotIn(date(2026, 11, 19), allowed)
+
+    def test_short_history_is_skipped(self):
+        from app.settings import Settings
+        with patch("app.database.recent_daily_bars",
+                   return_value=self.rows(2_000_000)[:10]):
+            allowed = research_grid.point_in_time_universe(
+                ["AAPL"], 700, Settings(_env_file=None))
+        self.assertEqual(allowed, {})

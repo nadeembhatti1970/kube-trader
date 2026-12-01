@@ -1,6 +1,7 @@
+import hmac
 from datetime import datetime, timezone
 
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from pydantic import BaseModel
 
 from app.market_data import get_daily_bars
@@ -24,6 +25,20 @@ from app.validation import config_key, validation_config_key, validation_verdict
 settings = get_settings()
 app = FastAPI(title="Kube Trader", version=settings.app_version)
 SNAPSHOT_STALE_SECONDS = max(120, settings.reconcile_interval_seconds * 4)
+
+
+def require_admin(authorization: str | None = Header(default=None)) -> None:
+    """Require a bearer token when ADMIN_API_TOKEN is configured.
+
+    Unset means the API is expected to stay on a private network, which is the
+    documented default; setting the token makes the admin surface safe to expose.
+    """
+    token = (settings.admin_api_token or "").strip()
+    if not token:
+        return
+    expected = f"Bearer {token}"
+    if not authorization or not hmac.compare_digest(authorization, expected):
+        raise HTTPException(status_code=401, detail="admin token required")
 BENCHMARK_CACHE: dict[str, dict | None] = {}
 
 
@@ -711,7 +726,7 @@ def risk_status():
         raise HTTPException(status_code=503, detail="Risk database is unavailable") from exc
 
 
-@app.post("/admin/positions/{symbol}/adopt")
+@app.post("/admin/positions/{symbol}/adopt", dependencies=[Depends(require_admin)])
 def adopt_position(symbol: str, pool: str = Query(...),
                    note: str | None = Query(default=None)):
     """Assign an existing broker position to a bot pool without placing any order.

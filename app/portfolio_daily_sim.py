@@ -453,6 +453,7 @@ def simulate_daily_portfolio(bars_by_symbol: dict[str, list[dict]],
     block_size = int((validation or {}).get("block_size", 5))
     samples = int((validation or {}).get("samples", 2000))
     seed = int((validation or {}).get("seed", 7))
+    trials = max(1, int((validation or {}).get("trials", 1)))
 
     def metrics_for(equity_segment, exposure_segment, segment_trades,
                     segment_cost, segment_turnover):
@@ -464,7 +465,8 @@ def simulate_daily_portfolio(bars_by_symbol: dict[str, list[dict]],
     def significance_for(segment_trades):
         values = [trade["net_return_pct"] for trade in segment_trades]
         return significance_summary(values, confidence=confidence,
-                                    block_size=block_size, samples=samples, seed=seed)
+                                    block_size=block_size, samples=samples,
+                                    seed=seed, trials=trials)
 
     def benchmark_for(start: date, end: date | None):
         values = []
@@ -485,7 +487,7 @@ def simulate_daily_portfolio(bars_by_symbol: dict[str, list[dict]],
                     "minimum_detectable_edge_pct": None}
         summary = significance_summary(
             values, confidence=confidence, block_size=block_size,
-            samples=samples, seed=seed)
+            samples=samples, seed=seed, trials=trials)
 
         def pct(key):
             value = summary.get(key)

@@ -147,6 +147,20 @@ Deletes validation verdicts written under older schemes. The schema-versioned ha
 
 Trade reports group closed slices by entry app version as well as effective strategy/risk configuration. Orders record configured risk controls and the calculated order sizing; trades without recorded provenance remain `unknown` and are not backfilled from current settings.
 
+### Backups and restore
+
+The chart installs a nightly `pg_dump` CronJob (`BACKUP_SCHEDULE`, default 03:00 UTC) that writes `kube-trader-<stamp>.sql.gz` to a dedicated `-backups` PVC and deletes dumps older than `retentionDays` (14). Redis is not dumped: it carries transient streams, and positions, orders and validation records all live in PostgreSQL.
+
+Restore into a fresh database:
+
+```sh
+kubectl -n kube-trader exec deploy/kube-trader -- sh -c 'gunzip -c /backups/kube-trader-<stamp>.sql.gz | psql "$POSTGRES_DSN"'
+```
+
+Drill checklist — run it quarterly, not only when something breaks: restore into a throwaway database, then compare `count(*)` for `bars`, `daily_bars`, `orders`, `account_snapshots` and `strategy_validation` against production, and confirm `/account/reconciliation` matches the broker. A dump that has never been restored is not a backup.
+
+`ADMIN_API_TOKEN` optionally protects `POST /admin/positions/{symbol}/adopt`: leave it unset while the API is ClusterIP-only, or set it in the Secret (not the ConfigMap) and callers must send `Authorization: Bearer <token>`.
+
 ## Docker image
 
 ```sh

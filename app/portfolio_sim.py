@@ -458,7 +458,8 @@ def simulate_portfolio(bars_by_symbol: dict[str, list[dict]], config: dict | Non
                        sectors: dict[str, str] | None = None,
                        validation: dict | None = None,
                        regime_bars: list[dict] | None = None,
-                       benchmark_bars: list[dict] | None = None) -> dict:
+                       benchmark_bars: list[dict] | None = None,
+                       universe_by_session: dict | None = None) -> dict:
     """Run one portfolio simulation over every supplied symbol.
 
     Signals are evaluated on bar closes, entries and signal exits fill at the next
@@ -688,6 +689,10 @@ def simulate_portfolio(bars_by_symbol: dict[str, list[dict]], config: dict | Non
             if regime_enabled and not _regime_allows(
                     regime_days, regime_above, moment.date()):
                 continue
+            if universe_by_session is not None:
+                allowed = universe_by_session.get(moment.date())
+                if allowed is not None and symbol not in allowed:
+                    continue
             if len(positions) >= int(effective["max_open_positions"]):
                 continue
             equity = cash + position_value()
@@ -826,6 +831,7 @@ def simulate_portfolio(bars_by_symbol: dict[str, list[dict]], config: dict | Non
     block_size = int((validation or {}).get("block_size", 5))
     samples = int((validation or {}).get("samples", 2000))
     seed = int((validation or {}).get("seed", 7))
+    trials = max(1, int((validation or {}).get("trials", 1)))
 
     def metrics_for(equity_segment, exposure_segment, segment_trades,
                     segment_cost, segment_turnover):
@@ -839,7 +845,7 @@ def simulate_portfolio(bars_by_symbol: dict[str, list[dict]], config: dict | Non
         values = [trade["net_return_pct"] for trade in segment_trades]
         return significance_summary(
             values, confidence=confidence, block_size=block_size,
-            samples=samples, seed=seed)
+            samples=samples, seed=seed, trials=trials)
 
     def benchmark_for(start_ts, end_ts):
         values = []
@@ -866,7 +872,7 @@ def simulate_portfolio(bars_by_symbol: dict[str, list[dict]], config: dict | Non
                     "minimum_detectable_edge_pct": None}
         summary = significance_summary(
             values, confidence=confidence, block_size=block_size,
-            samples=samples, seed=seed)
+            samples=samples, seed=seed, trials=trials)
 
         def pct(key):
             value = summary.get(key)

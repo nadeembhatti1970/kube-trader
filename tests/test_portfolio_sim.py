@@ -628,3 +628,15 @@ class AtrStopTests(unittest.TestCase):
         self.assertAlmostEqual(portfolio_sim.stop_percentage(0.02, 30.0, 0.0001), 0.003)
         self.assertAlmostEqual(portfolio_sim.stop_percentage(0.02, 30.0, 0.005), 0.05)
         self.assertAlmostEqual(portfolio_sim.stop_percentage(0.02, 30.0, 0.00001), 0.002)
+
+class PointInTimeUniverseGateTests(unittest.TestCase):
+    def test_symbol_is_skipped_when_the_session_screen_excluded_it(self):
+        bars = bars_from(breakout_path())
+        config = {**BASE, "intraday_allocation_pct": 0.02}
+        session = bars[0]["ts"].date()
+        excluded = simulate_portfolio({"AAPL": bars}, config,
+                                      universe_by_session={session: set()})
+        included = simulate_portfolio({"AAPL": bars}, config,
+                                      universe_by_session={session: {"AAPL"}})
+        self.assertEqual(excluded["metrics"]["closed_trades"], 0)
+        self.assertEqual(included["metrics"]["closed_trades"], 1)

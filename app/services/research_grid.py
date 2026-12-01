@@ -195,17 +195,19 @@ def run_grid(bars_by_symbol: dict[str, list[dict]], sectors: dict[str, str],
              persist: bool = False, min_oos_trades: int = 30,
              confidence: float = 0.95,
              regime_bars: list[dict] | None = None,
-             benchmark_bars: list[dict] | None = None) -> list[dict]:
+             benchmark_bars: list[dict] | None = None,
+             universe_by_session: dict | None = None) -> list[dict]:
     cost = 2.0 * float(base_config["cost_bps_per_side"]) / 100.0
     rows = []
     for variant in variants:
         config = {**base_config, **variant}
         result = simulate_portfolio(
             bars_by_symbol, config, sectors=sectors,
-            validation={"confidence": confidence},
+            validation={"confidence": confidence, "trials": len(variants)},
             regime_bars=regime_bars if config.get("regime_filter_enabled") else None,
             benchmark_bars=benchmark_bars
-            if int(config.get("relative_strength_bars") or 0) > 0 else None)
+            if int(config.get("relative_strength_bars") or 0) > 0 else None,
+            universe_by_session=universe_by_session)
         out_of_sample = result.get("out_of_sample") or {}
         significance = out_of_sample.get("significance") or {}
         oos_metrics = out_of_sample.get("metrics") or {}
@@ -215,7 +217,7 @@ def run_grid(bars_by_symbol: dict[str, list[dict]], sectors: dict[str, str],
         gross = mean + cost if mean is not None else None
         validated = validation_verdict(
             significance, min_oos_trades, benchmark_relative,
-            mandate=config.get("mandate", "relative"))
+            mandate=config.get("mandate", "relative"), trials=len(variants))
         row = {
             "variant": variant,
             "label": variant_label(variant),
@@ -258,6 +260,31 @@ def run_grid(bars_by_symbol: dict[str, list[dict]], sectors: dict[str, str],
     return rows
 
 
+def point_in_time_universe(symbols: list[str], days: int, settings) -> dict:
+    """Symbols that would have passed the price and dollar-volume screen each day.
+
+    Removes the liquidity part of the selection bias: a name is only tradable on a
+    session if its own trailing 20-session dollar volume and price cleared the live
+    thresholds then. The weight-ranking bias of today's holdings is not addressed.
+    """
+    from app.database import recent_daily_bars
+
+    allowed: dict = {}
+    for symbol in symbols:
+        rows = recent_daily_bars(symbol, days)
+        for index in range(19, len(rows)):
+            window = rows[index - 19:index + 1]
+            average_dollars = sum(float(bar["close"]) * float(bar.get("volume") or 0)
+                                  for bar in window) / 20
+            close = float(rows[index]["close"])
+            if (close >= settings.min_symbol_price
+                    and average_dollars >= settings.min_avg_dollar_volume):
+                from datetime import date as _date
+                allowed.setdefault(_date.fromisoformat(rows[index]["time"]),
+                                   set()).add(symbol)
+    return allowed
+
+
 def build_daily_variants(regime_smas: list[int]) -> list[dict]:
     variants = [{"regime_filter_enabled": False, "regime_sma": 200,
                  "label": "no-regime"}]
@@ -268,7 +295,8 @@ def build_daily_variants(regime_smas: list[int]) -> list[dict]:
 
 
 def _row_from_result(result: dict, label: str, variant: dict, cost: float,
-                     min_oos_trades: int, mandate: str = "relative") -> dict:
+                     min_oos_trades: int, mandate: str = "relative",
+                     trials: int = 1) -> dict:
     out_of_sample = result.get("out_of_sample") or {}
     significance = out_of_sample.get("significance") or {}
     metrics = out_of_sample.get("metrics") or {}
@@ -290,7 +318,8 @@ def _row_from_result(result: dict, label: str, variant: dict, cost: float,
         "oos_excess_pct": benchmark_relative.get("mean_excess_pct"),
         "oos_excess_ci_low": benchmark_relative.get("ci_low_pct"),
         "validated": validation_verdict(
-            significance, min_oos_trades, benchmark_relative, mandate=mandate),
+            significance, min_oos_trades, benchmark_relative, mandate=mandate,
+            trials=trials),
         "result": result,
         "benchmark_relative": benchmark_relative,
     }
@@ -307,11 +336,12 @@ def run_daily_grid(bars_by_symbol: dict[str, list[dict]],
         config = {**base_config, **variant}
         result = simulate_daily_portfolio(
             bars_by_symbol, config, sectors=sectors,
-            validation={"confidence": confidence}, regime_bars=regime_bars)
+            validation={"confidence": confidence, "trials": len(variants)}, regime_bars=regime_bars)
         row = _row_from_result(
             result, str(variant.get("label", "daily")), variant,
             cost, min_oos_trades,
-            mandate=base_config.get("mandate", "relative"))
+            mandate=base_config.get("mandate", "relative"),
+            trials=len(variants))
         if persist:
             identity = config_key(
                 "daily-swing-core", daily_validation_params(config))
@@ -414,6 +444,9 @@ def main():
     parser.add_argument("--atr-multiples", default=None,
                         help="Comma-separated ATR multiples, e.g. 1.5,2,3: require the "
                              "crossover spread to exceed the symbol's own volatility")
+    parser.add_argument("--point-in-time-universe", action="store_true",
+                        help="Only trade a symbol on sessions where its own trailing "
+                             "price and dollar volume would have passed the live screen")
     parser.add_argument("--relative-strength-bars", default=None,
                         help="Comma-separated lookbacks in bars: a buy also needs the "
                              "symbol to outperform the regime symbol over the window")
@@ -560,6 +593,11 @@ def main():
                 raise SystemExit(
                     f"Not enough stored daily bars for regime symbol "
                     f"{args.regime_symbol}; backfill it first")
+        universe_by_session = None
+        if args.point_in_time_universe:
+            universe_by_session = point_in_time_universe(list(bars_by_symbol), 700, settings)
+            log.info("Point-in-time universe covers %s sessions",
+                     len(universe_by_session))
         sectors = {symbol: sector_for_symbol(symbol, settings)
                    for symbol in bars_by_symbol}
         log.info("Running %s variants over %s symbols and %s bars",
@@ -569,7 +607,8 @@ def main():
             bars_by_symbol, sectors, base_config, variants,
             persist=args.persist, min_oos_trades=args.min_oos_trades,
             confidence=settings.validation_confidence,
-            regime_bars=regime_bars, benchmark_bars=benchmark_bars)
+            regime_bars=regime_bars, benchmark_bars=benchmark_bars,
+            universe_by_session=universe_by_session)
 
     print_table(rows)
     promoted = [row for row in rows if row["validated"]]

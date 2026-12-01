@@ -104,6 +104,13 @@ redis:
   storage: 2Gi
 secrets:
   existingSecret: kube-trader-secrets
+# Nightly logical dump to a dedicated PVC. A PVC loss without this is unrecoverable.
+backup:
+  enabled: true
+  schedule: "0 3 * * *"
+  retentionDays: 14
+  size: 5Gi
+  storageClass: ""
 # Reconciliation writes an account snapshot every ~30s; a stale snapshot means the
 # trading path has stopped even when the API still answers.
 watchdog:

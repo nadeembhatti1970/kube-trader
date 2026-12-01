@@ -89,6 +89,7 @@ class Settings(BaseSettings):
     daily_validation_mandate: str = "relative"
     portfolio_backtest_max_symbols: int = 40
     alert_webhook_url: str = ""
+    admin_api_token: str = ""
     log_level: str = "INFO"
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 

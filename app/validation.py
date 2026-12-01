@@ -8,7 +8,7 @@ import hashlib
 import json
 import math
 import random
-from statistics import mean, pstdev
+from statistics import NormalDist, mean, pstdev
 
 VALIDATION_KEYS = (
     "strategy", "strategy_pool", "signal_frequency", "signal_fast_bars",
@@ -26,8 +26,9 @@ Z_SCORES = {0.90: 1.645, 0.95: 1.960, 0.99: 2.576}
 # Bump when the key set or the meaning of a validated verdict changes. The version
 # is part of the hash and is stored, so older records cannot satisfy a newer gate.
 # 5 adds the cost assumption to the intraday key; 6 adds the sleeve's share of
-# equity, which changes the trade set as much as the cost model does.
-VALIDATION_SCHEME_VERSION = 6
+# equity, which changes the trade set as much as the cost model does; 7 makes a
+# multi-variant run pass the deflated-Sharpe test before promotion.
+VALIDATION_SCHEME_VERSION = 7
 MANDATES = ("relative", "absolute")
 # Live provenance records only execution settings, so simulator-only keys are
 # normalised here. Without this the live gate could never match a research verdict.
@@ -129,15 +130,55 @@ def minimum_detectable_edge(values: list[float], confidence: float = 0.95) -> fl
     return z * deviation / math.sqrt(len(values))
 
 
+EULER_GAMMA = 0.5772156649015329
+
+
+def deflated_sharpe(values: list[float], trials: int = 1,
+                    confidence: float = 0.95) -> dict | None:
+    """P(true Sharpe > 0) after searching `trials` configurations.
+
+    Bailey and Lopez de Prado's deflated Sharpe: the expected maximum Sharpe under
+    N independent trials becomes the null, so a grid cannot promote a configuration
+    just because it was the best of many.
+    """
+    if len(values) < 3:
+        return None
+    average = mean(values)
+    deviation = pstdev(values)
+    if deviation == 0:
+        return None
+    sharpe = average / deviation
+    standardized = [(value - average) / deviation for value in values]
+    skew = sum(value ** 3 for value in standardized) / len(values)
+    kurtosis = sum(value ** 4 for value in standardized) / len(values)
+    variance = (1.0 - skew * sharpe + (kurtosis - 1.0) / 4.0 * sharpe ** 2)
+    variance = max(variance / max(len(values) - 1, 1), 1e-12)
+    normal = NormalDist()
+    searches = max(1, int(trials))
+    if searches == 1:
+        null = 0.0
+    else:
+        spread = math.sqrt(variance)
+        null = spread * (
+            (1.0 - EULER_GAMMA) * normal.inv_cdf(1.0 - 1.0 / searches)
+            + EULER_GAMMA * normal.inv_cdf(1.0 - 1.0 / (searches * math.e)))
+    z = (sharpe - null) / math.sqrt(variance)
+    probability = normal.cdf(z)
+    return {"sharpe": sharpe, "null_sharpe": null, "z": z,
+            "probability": probability, "trials": searches,
+            "confidence": confidence, "passes": probability >= confidence}
+
+
 def significance_summary(values: list[float], confidence: float = 0.95,
                          block_size: int = 5, samples: int = 2000,
-                         seed: int = 7) -> dict:
+                         seed: int = 7, trials: int = 1) -> dict:
     if not values:
         return {"n": 0, "mean": None, "std": None, "ci_low": None, "ci_high": None,
                 "ci_above_zero": False, "ci_below_zero": False,
                 "ci_excludes_zero": False, "minimum_detectable_edge": None,
                 "confidence": confidence, "block_size": block_size,
-                "samples": samples, "seed": seed}
+                "samples": samples, "seed": seed, "trials": trials,
+                "deflated": None}
     bootstrap = block_bootstrap_ci(values, block_size, samples, confidence, seed)
     ci_low = bootstrap["ci_low"] if bootstrap else None
     ci_high = bootstrap["ci_high"] if bootstrap else None
@@ -155,12 +196,15 @@ def significance_summary(values: list[float], confidence: float = 0.95,
         "block_size": block_size,
         "samples": samples,
         "seed": seed,
+        "trials": trials,
+        "deflated": deflated_sharpe(values, trials, confidence),
     }
 
 
 def validation_verdict(significance: dict, min_trades: int,
                        benchmark_relative: dict | None = None,
-                       mandate: str = "relative") -> bool:
+                       mandate: str = "relative",
+                       trials: int = 1) -> bool:
     """Decide whether a configuration is validated under the chosen mandate.
 
     relative: positive trade edge and a positive edge over the passive
@@ -174,6 +218,11 @@ def validation_verdict(significance: dict, min_trades: int,
         and significance.get("n", 0) >= max(1, min_trades)
         and significance.get("ci_above_zero")
     )
+    if trade_edge and trials > 1:
+        # A grid search inflates the best cell; require the deflated edge too.
+        deflated = significance.get("deflated")
+        if isinstance(deflated, dict):
+            trade_edge = bool(deflated.get("passes"))
     if mandate == "absolute":
         return trade_edge
     if benchmark_relative is None:
