@@ -47,7 +47,7 @@ Alpaca's `StockDataStream` supplies minute bars. The configured feed defaults to
 | `FRACTIONAL_SHARES_ENABLED` | `true` | Fractional sizing; intraday only where broker-side protection permits |
 | `FRACTIONAL_QTY_DECIMALS` / `FRACTIONAL_FILL_TIMEOUT_SECONDS` | `4` / `10` | Quantity precision and post-fill stop window |
 | `MIN_ENTRY_BAR_COVERAGE_PCT` | `0` | Block intraday entries below this share of expected session bars; `0` disables |
-| `REQUIRE_VALIDATED_STRATEGY` | `false` | Block entries unless the current configuration has a validated record |
+| `REQUIRE_VALIDATED_STRATEGY` | `false` (deploy files set `true`) | Block entries unless the current configuration has a validated record |
 | `VALIDATION_MIN_TRADES` / `VALIDATION_CONFIDENCE` | `30` / `0.95` | Minimum sample and bootstrap confidence for a validation verdict |
 | `VALIDATION_MANDATE` | `relative` | `relative` needs a benchmark edge too; `absolute` accepts the trade edge alone |
 | `PORTFOLIO_BACKTEST_MAX_SYMBOLS` | `40` | Symbol cap for `/research/portfolio` |

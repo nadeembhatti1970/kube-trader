@@ -44,15 +44,15 @@ config:
   intradayAllocationPct: "0.10"
   swingAllocationPct: "0.30"
   coreAllocationPct: "0.60"
-  # Paper deployment: hold 30% of equity in a passive SPY sleeve and block new
-  # daily buys while SPY is below its 100-day SMA.
+  # Paper deployment: hold a large passive SPY sleeve and block new daily buys
+  # while SPY is below its 100-day SMA.
   coreIndexEnabled: "true"
   coreIndexSymbol: SPY
-  # Phased passive sleeve: 40% of equity, raised to 50% while SPY trades above its
-  # 100-day SMA. Five years of SPY history put the extra 10 points at about +$1.1k a
-  # year for roughly 2.5 points more max drawdown on this account.
-  coreIndexPct: "0.40"
-  coreIndexRiskOnPct: "0.50"
+  # Phased passive sleeve: 50% of equity, raised to 60% while SPY trades above its
+  # 100-day SMA. Five years of SPY history price 50% at +5.8% CAGR with a -12.6%
+  # maximum drawdown, versus +3.5% and -7.7% at 30%.
+  coreIndexPct: "0.50"
+  coreIndexRiskOnPct: "0.60"
   coreIndexRebalanceBandPct: "0.05"
   coreIndexMinTradeNotional: "500"
   regimeFilterEnabled: "true"
@@ -86,7 +86,10 @@ config:
   fractionalQtyDecimals: "4"
   fractionalFillTimeoutSeconds: "10"
   minEntryBarCoveragePct: "0"
-  requireValidatedStrategy: "false"
+  # Trade only configurations with a passing out-of-sample record. All three stored
+  # verdicts currently read false, so this halts new entries on both active sleeves
+  # while leaving exits and the passive sleeve untouched.
+  requireValidatedStrategy: "true"
   validationMinTrades: "30"
   validationConfidence: "0.95"
   validationMandate: relative
