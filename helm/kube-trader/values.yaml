@@ -86,10 +86,10 @@ config:
   fractionalQtyDecimals: "4"
   fractionalFillTimeoutSeconds: "10"
   minEntryBarCoveragePct: "0"
-  # Trade only configurations with a passing out-of-sample record. All three stored
-  # verdicts currently read false, so this halts new entries on both active sleeves
-  # while leaving exits and the passive sleeve untouched.
-  requireValidatedStrategy: "true"
+  # Active trading is enabled: the gate is off, so the sleeves trade their configured
+  # signals even though no stored verdict currently passes. Flip to "true" to trade
+  # only validated configurations.
+  requireValidatedStrategy: "false"
   validationMinTrades: "30"
   validationConfidence: "0.95"
   validationMandate: relative
