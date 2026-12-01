@@ -63,6 +63,8 @@ DEFAULT_CONFIG = {
     # a flat percentage; 0 disables and leaves min_spread_pct as the only floor.
     "atr_spread_period": 30,
     "atr_spread_multiple": 0.0,
+    # Scale the protective stop to the symbol's own volatility; 0 keeps stop_loss_pct.
+    "stop_atr_multiple": 0.0,
     # mean_reversion premise: buy a stretched move below the session VWAP.
     "mr_entry_rsi": 30.0,
     "mr_deviation_pct": 0.005,
@@ -264,6 +266,14 @@ def atr_percentages(bars: list[dict], period: int) -> list[float | None]:
         window = ranges[-period:]
         values.append(sum(window) / period / bar["close"])
     return values
+
+
+def stop_percentage(configured: float, multiple: float,
+                    atr_value: float | None) -> float:
+    """Effective stop: the configured distance, or a volatility-scaled one."""
+    if multiple <= 0 or not atr_value:
+        return configured
+    return min(max(multiple * atr_value, 0.002), 0.05)
 
 
 def trailing_returns(bars: list[dict], back: int) -> dict:
@@ -681,7 +691,10 @@ def simulate_portfolio(bars_by_symbol: dict[str, list[dict]], config: dict | Non
             if len(positions) >= int(effective["max_open_positions"]):
                 continue
             equity = cash + position_value()
-            stop_pct = float(effective["stop_loss_pct"])
+            stop_pct = stop_percentage(
+                float(effective["stop_loss_pct"]),
+                float(effective.get("stop_atr_multiple") or 0.0),
+                frame["atr"][index])
             target_pct = max(float(effective["take_profit_pct"]), stop_pct * 2.0)
             if premise == "mean_reversion":
                 stop_pct = float(effective["mr_stop_pct"])

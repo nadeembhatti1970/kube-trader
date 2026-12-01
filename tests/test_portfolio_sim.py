@@ -618,3 +618,13 @@ class PassiveEntryTests(unittest.TestCase):
                       (101.8, 102.2, 101.6, 102.0), (102.4, 102.8, 102.2, 102.6)]
         self.assertEqual(self.run_fill("passive_limit", never_dips, timeout=2), [])
 
+class AtrStopTests(unittest.TestCase):
+    def test_flat_stop_is_used_when_the_multiple_is_off(self):
+        self.assertAlmostEqual(portfolio_sim.stop_percentage(0.02, 0.0, 0.0006), 0.02)
+        self.assertAlmostEqual(portfolio_sim.stop_percentage(0.02, 30.0, None), 0.02)
+
+    def test_stop_scales_with_volatility_between_limits(self):
+        self.assertAlmostEqual(portfolio_sim.stop_percentage(0.02, 30.0, 0.0006), 0.018)
+        self.assertAlmostEqual(portfolio_sim.stop_percentage(0.02, 30.0, 0.0001), 0.003)
+        self.assertAlmostEqual(portfolio_sim.stop_percentage(0.02, 30.0, 0.005), 0.05)
+        self.assertAlmostEqual(portfolio_sim.stop_percentage(0.02, 30.0, 0.00001), 0.002)

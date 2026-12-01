@@ -62,7 +62,8 @@ def build_variants(spreads: list[float], rsis: list[float],
                    mr_entry_rsis: list[float] | None = None,
                    mr_deviations: list[float] | None = None,
                    entry_fills: list[str] | None = None,
-                   passive_offsets: list[float] | None = None) -> list[dict]:
+                   passive_offsets: list[float] | None = None,
+                   stop_atr_multiples: list[float] | None = None) -> list[dict]:
     """Expand every dimension; a None dimension contributes a single default."""
     variants = []
     grid = itertools.product(
@@ -72,10 +73,11 @@ def build_variants(spreads: list[float], rsis: list[float],
         rankings or [None], relative_strength_bars or [None], atr_multiples or [None],
         mr_entry_rsis or [None], mr_deviations or [None],
         entry_fills or [None], passive_offsets or [None],
+        stop_atr_multiples or [None],
     )
     for (premise, spread, rsi, (fast, slow), style, cutoff, regime_sma, hold,
          confirm, resample, ranking, rs_back, atr_multiple, mr_rsi,
-         mr_deviation, entry_fill, passive_offset) in grid:
+         mr_deviation, entry_fill, passive_offset, stop_multiple) in grid:
         variant = {
             "min_spread_pct": spread,
             "min_buy_rsi": rsi,
@@ -109,6 +111,8 @@ def build_variants(spreads: list[float], rsis: list[float],
             variant["entry_fill"] = entry_fill
         if passive_offset is not None:
             variant["passive_offset_pct"] = passive_offset
+        if stop_multiple is not None:
+            variant["stop_atr_multiple"] = stop_multiple
         variants.append(variant)
     return variants
 
@@ -141,6 +145,8 @@ def variant_label(variant: dict) -> str:
         extra += f" dev{variant['mr_deviation_pct']:g}"
     if variant.get("entry_fill") == "passive_limit":
         extra += f" pas{variant.get('passive_offset_pct', 0.0):g}"
+    if float(variant.get("stop_atr_multiple") or 0) > 0:
+        extra += f" stop{variant['stop_atr_multiple']:g}"
     return (f"{prefix}{variant['fast_bars']}/{variant['slow_bars']} "
             f"s{variant['min_spread_pct']:g} r{variant['min_buy_rsi']:g}{suffix}"
             f"{cutoff_note}{regime_note}{extra}")
@@ -179,6 +185,7 @@ def _candidate_config(config: dict) -> dict:
         "mr_target_pct": config.get("mr_target_pct", 0.005),
         "entry_fill": config.get("entry_fill", "next_open"),
         "passive_offset_pct": config.get("passive_offset_pct", 0.0),
+        "stop_atr_multiple": config.get("stop_atr_multiple", 0.0),
     })
     return candidate
 
@@ -392,6 +399,9 @@ def main():
                         help="Comma-separated exit-confirmation spreads, e.g. 0,0.0015")
     parser.add_argument("--resamples", default=None,
                         help="Comma-separated bar sizes in minutes, e.g. 1,5")
+    parser.add_argument("--stop-atr-multiples", default=None,
+                        help="Comma-separated ATR multiples for the protective stop; "
+                             "0 keeps the flat stop_loss_pct")
     parser.add_argument("--entry-fills", default=None,
                         help="Comma-separated next_open, passive_limit: rest at the "
                              "signal price instead of paying the next open")
@@ -532,6 +542,7 @@ def main():
             [item.strip() for item in args.entry_fills.split(",") if item.strip()]
             if args.entry_fills else None,
             _floats(args.passive_offsets) if args.passive_offsets else None,
+            _floats(args.stop_atr_multiples) if args.stop_atr_multiples else None,
         )
         benchmark_bars = None
         if args.relative_strength_bars:
