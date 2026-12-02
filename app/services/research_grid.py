@@ -273,30 +273,6 @@ def run_grid(bars_by_symbol: dict[str, list[dict]], sectors: dict[str, str],
                 "is_trades": ((result.get("in_sample") or {}).get("significance")
                               or {}).get("n", 0),
             })
-            if persist and equivalent:
-                candidate = _candidate_config(config)
-                identity = validation_config_key(candidate)
-                save_strategy_validation(
-                    identity["key"], candidate.get("strategy", "unknown"),
-                    identity["config"], int(significance.get("n") or 0),
-                    significance.get("mean"), significance.get("ci_low"),
-                    significance.get("ci_high"), bool(verdict),
-                    {
-                        "basis": "out_of_sample",
-                        "config": config,
-                        "split_fraction": fraction,
-                        "in_sample": result.get("in_sample"),
-                        "out_of_sample": out_of_sample,
-                        "benchmark_relative_out_of_sample": benchmark_relative,
-                        "metrics": result.get("metrics"),
-                        "period": result.get("period"),
-                    },
-                    scheme_version=identity["scheme_version"],
-                )
-                per_split[-1]["config_hash"] = identity["key"]
-            elif persist:
-                log.warning("%s is a simulator-only configuration; not persisted",
-                            variant_label(variant))
         worst = min(per_split,
                     key=lambda item: (item["mean"] is None, item["mean"] or 0.0))
         significance = worst["significance"]
@@ -305,6 +281,37 @@ def run_grid(bars_by_symbol: dict[str, list[dict]], sectors: dict[str, str],
         mean = significance.get("mean")
         gross = mean + cost if mean is not None else None
         stable = all(item["verdict"] for item in per_split)
+        if persist and equivalent:
+            # A stored verdict only claims validated when every split passed.
+            for item in per_split:
+                candidate = _candidate_config(item["config"])
+                identity = validation_config_key(candidate)
+                split_significance = item["significance"]
+                save_strategy_validation(
+                    identity["key"], candidate.get("strategy", "unknown"),
+                    identity["config"], int(split_significance.get("n") or 0),
+                    split_significance.get("mean"),
+                    split_significance.get("ci_low"),
+                    split_significance.get("ci_high"),
+                    bool(item["verdict"] and stable),
+                    {
+                        "basis": "out_of_sample",
+                        "config": item["config"],
+                        "split_fraction": item["split"],
+                        "stable": stable,
+                        "splits": [entry["split"] for entry in per_split],
+                        "in_sample": item["result"].get("in_sample"),
+                        "out_of_sample": item["result"].get("out_of_sample"),
+                        "benchmark_relative_out_of_sample": item["benchmark"],
+                        "metrics": item["result"].get("metrics"),
+                        "period": item["result"].get("period"),
+                    },
+                    scheme_version=identity["scheme_version"],
+                )
+                item["config_hash"] = identity["key"]
+        elif persist:
+            log.warning("%s is a simulator-only configuration; not persisted",
+                        variant_label(variant))
         rows.append({
             "variant": variant,
             "label": variant_label(variant),
@@ -434,42 +441,75 @@ def run_daily_grid(bars_by_symbol: dict[str, list[dict]],
                    regime_bars: list[dict], sectors: dict[str, str],
                    base_config: dict, variants: list[dict], *,
                    persist: bool = False, min_oos_trades: int = 30,
-                   confidence: float = 0.95) -> list[dict]:
+                   confidence: float = 0.95,
+                   splits: list[float] | None = None) -> list[dict]:
+    """Daily counterpart of run_grid, with the same stability rule."""
+    fractions = [float(item) for item in
+                 (splits or [base_config.get("split_fraction", 0.7)])]
     cost = 2.0 * float(base_config["cost_bps_per_side"]) / 100.0
     rows = []
     for variant in variants:
-        config = {**base_config, **variant}
-        result = simulate_daily_portfolio(
-            bars_by_symbol, config, sectors=sectors,
-            validation={"confidence": confidence, "trials": len(variants)}, regime_bars=regime_bars)
-        row = _row_from_result(
-            result, str(variant.get("label", "daily")), variant,
-            cost, min_oos_trades,
-            mandate=base_config.get("mandate", "relative"),
-            trials=len(variants),
-            equivalent=live_equivalent(config, allow_regime=True))
+        base_variant = {**base_config, **variant}
+        per_split = []
+        for fraction in fractions:
+            config = {**base_variant, "split_fraction": fraction}
+            result = simulate_daily_portfolio(
+                bars_by_symbol, config, sectors=sectors,
+                validation={"confidence": confidence, "trials": len(variants)},
+                regime_bars=regime_bars)
+            per_split.append({
+                "split": fraction, "config": config, "result": result,
+                "row": _row_from_result(
+                    result, str(variant.get("label", "daily")), variant,
+                    cost, min_oos_trades,
+                    mandate=config.get("mandate", "relative"),
+                    trials=len(variants),
+                    equivalent=live_equivalent(config, allow_regime=True)),
+            })
+        worst = min(per_split,
+                    key=lambda item: (item["row"]["oos_net_pct"] is None,
+                                      item["row"]["oos_net_pct"] or 0.0))
+        stable = all(item["row"]["validated"] for item in per_split)
+        row = dict(worst["row"])
+        row.update({
+            "splits": [
+                {"split": item["split"],
+                 "oos_trades": item["row"]["oos_trades"],
+                 "net_pct": item["row"]["oos_net_pct"],
+                 "ci_low": item["row"]["oos_ci_low"],
+                 "ci_high": item["row"]["oos_ci_high"],
+                 "passed": item["row"]["validated"]}
+                for item in per_split],
+            "worst_split": worst["split"],
+            "stable": stable,
+            "validated": stable,
+        })
         if persist:
-            identity = config_key(
-                "daily-swing-core", daily_validation_params(config))
-            significance = (result.get("out_of_sample") or {}).get(
-                "significance") or {}
-            save_strategy_validation(
-                identity["key"], "daily-swing-core-v1", identity["config"],
-                int(significance.get("n") or 0), significance.get("mean"),
-                significance.get("ci_low"), significance.get("ci_high"),
-                row["validated"],
-                {
-                    "basis": "out_of_sample",
-                    "config": config,
-                    "benchmark_relative_out_of_sample": row["benchmark_relative"],
-                    "in_sample": result.get("in_sample"),
-                    "out_of_sample": result.get("out_of_sample"),
-                    "metrics": result.get("metrics"),
-                    "period": result.get("period"),
-                },
-                scheme_version=identity["scheme_version"],
-            )
-            row["config_hash"] = identity["key"]
+            for item in per_split:
+                identity = config_key(
+                    "daily-swing-core", daily_validation_params(item["config"]))
+                significance = (item["result"].get("out_of_sample") or {}).get(
+                    "significance") or {}
+                save_strategy_validation(
+                    identity["key"], "daily-swing-core-v1", identity["config"],
+                    int(significance.get("n") or 0), significance.get("mean"),
+                    significance.get("ci_low"), significance.get("ci_high"),
+                    bool(item["row"]["validated"] and stable),
+                    {
+                        "basis": "out_of_sample",
+                        "config": item["config"],
+                        "split_fraction": item["split"],
+                        "stable": stable,
+                        "splits": [entry["split"] for entry in per_split],
+                        "benchmark_relative_out_of_sample":
+                            item["row"]["benchmark_relative"],
+                        "in_sample": item["result"].get("in_sample"),
+                        "out_of_sample": item["result"].get("out_of_sample"),
+                        "metrics": item["result"].get("metrics"),
+                        "period": item["result"].get("period"),
+                    },
+                    scheme_version=identity["scheme_version"],
+                )
         rows.append(row)
     rows.sort(key=lambda item: (
         item["oos_gross_pct"] is None, -(item["oos_gross_pct"] or 0.0)))
@@ -569,6 +609,9 @@ def main():
     parser.add_argument("--calibrate-costs", action="store_true",
                         help="Replace --cost-bps with the per-side cost implied by "
                              "realized adverse slippage on closed trades")
+    parser.add_argument("--constituents-dir", default=None,
+                        help="Directory of dated ETF constituent snapshots "
+                             "(YYYY-MM-DD*.csv|xlsx); membership applies as-of each date")
     parser.add_argument("--universe-source", choices=["snapshot", "database"],
                         default="snapshot",
                         help="database builds the research universe from stored bars "
@@ -608,6 +651,11 @@ def main():
     parser.add_argument("--persist", action="store_true",
                         help="Store each verdict in strategy_validation")
     args = parser.parse_args()
+    splits = _floats(args.splits) if args.splits else None
+    if args.persist and (not splits or len(splits) < 2):
+        raise SystemExit(
+            "--persist requires --splits with at least two fractions: a single "
+            "chronological cut is not evidence of stability")
     mandate = args.mandate or (
         settings.daily_validation_mandate if args.mode == "daily"
         else settings.validation_mandate)
@@ -659,7 +707,7 @@ def main():
         rows = run_daily_grid(
             bars_by_symbol, regime_bars, sectors, base_config, variants,
             persist=args.persist, min_oos_trades=args.min_oos_trades,
-            confidence=settings.validation_confidence)
+            confidence=settings.validation_confidence, splits=splits)
     else:
         days = args.days if args.days is not None else 12000
         bars_by_symbol = {}
@@ -743,6 +791,25 @@ def main():
             universe_by_session = point_in_time_universe(list(bars_by_symbol), 700, settings)
             log.info("Point-in-time universe covers %s sessions",
                      len(universe_by_session))
+        if args.constituents_dir:
+            from app.constituents import load_snapshots, membership_by_session
+
+            snapshots = load_snapshots(args.constituents_dir)
+            if not snapshots:
+                raise SystemExit(
+                    f"No usable constituent snapshots in {args.constituents_dir}")
+            sessions = sorted({bar["ts"].date() for bars in bars_by_symbol.values()
+                               for bar in bars})
+            historical = membership_by_session(snapshots, sessions)
+            if universe_by_session is None:
+                universe_by_session = historical
+            else:
+                universe_by_session = {
+                    session: members & historical.get(session, set())
+                    for session, members in universe_by_session.items()
+                    if session in historical}
+            log.info("Constituent history: %s snapshots, %s sessions covered",
+                     len(snapshots), len(universe_by_session))
         sectors = {symbol: sector_for_symbol(symbol, settings)
                    for symbol in bars_by_symbol}
         log.info("Running %s variants over %s symbols and %s bars",
@@ -753,8 +820,7 @@ def main():
             persist=args.persist, min_oos_trades=args.min_oos_trades,
             confidence=settings.validation_confidence,
             regime_bars=regime_bars, benchmark_bars=benchmark_bars,
-            universe_by_session=universe_by_session,
-            splits=_floats(args.splits) if args.splits else None)
+            universe_by_session=universe_by_session, splits=splits)
 
     print_table(rows)
     promoted = [row for row in rows if row["validated"]]
