@@ -938,6 +938,13 @@ def latest_account_snapshot():
         return db.execute("SELECT * FROM account_snapshots ORDER BY captured_at DESC LIMIT 1").fetchone()
 
 
+def stored_symbols() -> list[str]:
+    """Symbols with stored minute bars; the database-backed research universe."""
+    with connect() as db:
+        rows = db.execute("SELECT DISTINCT symbol FROM bars ORDER BY symbol").fetchall()
+    return [row["symbol"] for row in rows]
+
+
 def newest_account_snapshot_at():
     """Timestamp of the newest snapshot; the watchdog's liveness signal."""
     with connect() as db:

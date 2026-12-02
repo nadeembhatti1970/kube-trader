@@ -307,3 +307,51 @@ class CostCalibrationTests(unittest.TestCase):
                 patch("app.trade_accounting.build_realized_trade_report",
                       return_value={"trades": [{"quantity": 1.0}]}):
             self.assertIsNone(research_grid.realized_cost_bps())
+
+class MultiSplitTests(unittest.TestCase):
+    variants = [
+        {"min_spread_pct": 0.001, "min_buy_rsi": 55.0,
+         "fast_bars": 5, "slow_bars": 20, "exit_style": "signal"},
+    ]
+
+    def run_splits(self, results):
+        def fake(_bars, config, **_):
+            return results[config["split_fraction"]]
+        with patch.object(research_grid, "simulate_portfolio", side_effect=fake):
+            return research_grid.run_grid(
+                {"AAPL": []}, {}, BASE, self.variants, min_oos_trades=30,
+                splits=[0.5, 0.8])
+
+    def test_variant_is_stable_only_when_every_split_passes(self):
+        rows = self.run_splits({
+            0.5: fake_result(0.20, 40, 0.05, 0.40),
+            0.8: fake_result(-0.10, 40, -0.30, 0.10),
+        })
+        row = rows[0]
+        self.assertFalse(row["stable"])
+        self.assertFalse(row["validated"])
+        self.assertEqual(len(row["splits"]), 2)
+        self.assertEqual(row["worst_split"], 0.8)
+        self.assertAlmostEqual(row["oos_net_pct"], -0.10)
+        self.assertEqual([item["passed"] for item in row["splits"]], [True, False])
+
+    def test_all_splits_passing_is_stable(self):
+        rows = self.run_splits({
+            0.5: fake_result(0.20, 40, 0.05, 0.40),
+            0.8: fake_result(0.10, 40, 0.02, 0.30),
+        })
+        self.assertTrue(rows[0]["stable"])
+        self.assertTrue(rows[0]["validated"])
+        self.assertEqual(rows[0]["worst_split"], 0.8)
+
+
+class UniverseSourceTests(unittest.TestCase):
+    def test_database_source_uses_stored_symbols(self):
+        with patch("app.database.stored_symbols", return_value=["AAPL", "MSFT"]):
+            symbols = research_grid.resolve_symbols(None, 10, "database")
+        self.assertEqual(symbols, ["AAPL", "MSFT"])
+
+    def test_empty_database_raises(self):
+        with patch("app.database.stored_symbols", return_value=[]):
+            with self.assertRaises(ValueError):
+                research_grid.resolve_symbols(None, 10, "database")

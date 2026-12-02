@@ -232,74 +232,112 @@ def run_grid(bars_by_symbol: dict[str, list[dict]], sectors: dict[str, str],
              confidence: float = 0.95,
              regime_bars: list[dict] | None = None,
              benchmark_bars: list[dict] | None = None,
-             universe_by_session: dict | None = None) -> list[dict]:
+             universe_by_session: dict | None = None,
+             splits: list[float] | None = None) -> list[dict]:
+    """Evaluate variants across one or more chronological splits.
+
+    With several splits a variant is stable only when every split's verdict passes;
+    the headline figures come from the worst split, so ranking never rewards the
+    single best period.
+    """
+    fractions = [float(item) for item in
+                 (splits or [base_config.get("split_fraction", 0.7)])]
     cost = 2.0 * float(base_config["cost_bps_per_side"]) / 100.0
     rows = []
     for variant in variants:
-        config = {**base_config, **variant}
-        result = simulate_portfolio(
-            bars_by_symbol, config, sectors=sectors,
-            validation={"confidence": confidence, "trials": len(variants)},
-            regime_bars=regime_bars if config.get("regime_filter_enabled") else None,
-            benchmark_bars=benchmark_bars
-            if int(config.get("relative_strength_bars") or 0) > 0 else None,
-            universe_by_session=universe_by_session)
-        out_of_sample = result.get("out_of_sample") or {}
-        significance = out_of_sample.get("significance") or {}
-        oos_metrics = out_of_sample.get("metrics") or {}
-        benchmark_relative = out_of_sample.get("benchmark_relative") or {}
-        in_sample = result.get("in_sample") or {}
+        base_variant = {**base_config, **variant}
+        equivalent = live_equivalent(base_variant)
+        per_split = []
+        for fraction in fractions:
+            config = {**base_variant, "split_fraction": fraction}
+            result = simulate_portfolio(
+                bars_by_symbol, config, sectors=sectors,
+                validation={"confidence": confidence, "trials": len(variants)},
+                regime_bars=regime_bars if config.get("regime_filter_enabled") else None,
+                benchmark_bars=benchmark_bars
+                if int(config.get("relative_strength_bars") or 0) > 0 else None,
+                universe_by_session=universe_by_session)
+            out_of_sample = result.get("out_of_sample") or {}
+            significance = out_of_sample.get("significance") or {}
+            metrics = out_of_sample.get("metrics") or {}
+            benchmark_relative = out_of_sample.get("benchmark_relative") or {}
+            mean = significance.get("mean")
+            verdict = validation_verdict(
+                significance, min_oos_trades, benchmark_relative,
+                mandate=config.get("mandate", "relative"), trials=len(variants))
+            per_split.append({
+                "split": fraction, "config": config, "result": result,
+                "significance": significance, "metrics": metrics,
+                "benchmark": benchmark_relative, "mean": mean,
+                "verdict": bool(verdict),
+                "is_trades": ((result.get("in_sample") or {}).get("significance")
+                              or {}).get("n", 0),
+            })
+            if persist and equivalent:
+                candidate = _candidate_config(config)
+                identity = validation_config_key(candidate)
+                save_strategy_validation(
+                    identity["key"], candidate.get("strategy", "unknown"),
+                    identity["config"], int(significance.get("n") or 0),
+                    significance.get("mean"), significance.get("ci_low"),
+                    significance.get("ci_high"), bool(verdict),
+                    {
+                        "basis": "out_of_sample",
+                        "config": config,
+                        "split_fraction": fraction,
+                        "in_sample": result.get("in_sample"),
+                        "out_of_sample": out_of_sample,
+                        "benchmark_relative_out_of_sample": benchmark_relative,
+                        "metrics": result.get("metrics"),
+                        "period": result.get("period"),
+                    },
+                    scheme_version=identity["scheme_version"],
+                )
+                per_split[-1]["config_hash"] = identity["key"]
+            elif persist:
+                log.warning("%s is a simulator-only configuration; not persisted",
+                            variant_label(variant))
+        worst = min(per_split,
+                    key=lambda item: (item["mean"] is None, item["mean"] or 0.0))
+        significance = worst["significance"]
+        metrics = worst["metrics"]
+        benchmark_relative = worst["benchmark"]
         mean = significance.get("mean")
         gross = mean + cost if mean is not None else None
-        equivalent = live_equivalent(config)
-        validated = validation_verdict(
-            significance, min_oos_trades, benchmark_relative,
-            mandate=config.get("mandate", "relative"), trials=len(variants))
-        validated = validated and equivalent
-        row = {
+        stable = all(item["verdict"] for item in per_split)
+        rows.append({
             "variant": variant,
             "label": variant_label(variant),
-            "is_trades": (in_sample.get("significance") or {}).get("n", 0),
+            "is_trades": worst["is_trades"],
             "oos_trades": significance.get("n", 0),
             "oos_gross_pct": gross,
             "oos_net_pct": mean,
             "oos_ci_low": significance.get("ci_low"),
             "oos_ci_high": significance.get("ci_high"),
-            "oos_pf": oos_metrics.get("profit_factor"),
-            "oos_return_pct": oos_metrics.get("total_return_pct"),
-            "oos_exposure_pct": oos_metrics.get("average_exposure_pct"),
+            "oos_pf": metrics.get("profit_factor"),
+            "oos_return_pct": metrics.get("total_return_pct"),
+            "oos_exposure_pct": metrics.get("average_exposure_pct"),
             "oos_excess_pct": benchmark_relative.get("mean_excess_pct"),
             "oos_excess_ci_low": benchmark_relative.get("ci_low_pct"),
             "oos_excess_ci_high": benchmark_relative.get("ci_high_pct"),
-            "oos_drawdown_pct": oos_metrics.get("max_drawdown_pct"),
-            "oos_turnover": oos_metrics.get("turnover_ratio"),
-            "oos_cost_drag_pct": oos_metrics.get("cost_drag_pct"),
+            "oos_drawdown_pct": metrics.get("max_drawdown_pct"),
+            "oos_turnover": metrics.get("turnover_ratio"),
+            "oos_cost_drag_pct": metrics.get("cost_drag_pct"),
+            "splits": [
+                {"split": item["split"],
+                 "oos_trades": item["significance"].get("n", 0),
+                 "net_pct": item["mean"],
+                 "ci_low": item["significance"].get("ci_low"),
+                 "ci_high": item["significance"].get("ci_high"),
+                 "passed": item["verdict"]}
+                for item in per_split
+            ],
+            "worst_split": worst["split"],
+            "config_hash": worst.get("config_hash"),
+            "stable": stable,
             "live_equivalent": equivalent,
-            "validated": validated,
-        }
-        if persist and not equivalent:
-            log.warning("%s is a simulator-only configuration; not persisted",
-                        row["label"])
-        elif persist:
-            candidate = _candidate_config(config)
-            identity = validation_config_key(candidate)
-            save_strategy_validation(
-                identity["key"], candidate.get("strategy", "unknown"), identity["config"],
-                int(significance.get("n") or 0), significance.get("mean"),
-                significance.get("ci_low"), significance.get("ci_high"), validated,
-                {
-                    "basis": "out_of_sample",
-                    "config": config,
-                    "in_sample": in_sample,
-                    "out_of_sample": out_of_sample,
-                    "benchmark_relative_out_of_sample": benchmark_relative,
-                    "metrics": result.get("metrics"),
-                    "period": result.get("period"),
-                },
-                scheme_version=identity["scheme_version"],
-            )
-            row["config_hash"] = identity["key"]
-        rows.append(row)
+            "validated": stable and equivalent,
+        })
     rows.sort(key=lambda item: (
         item["oos_gross_pct"] is None, -(item["oos_gross_pct"] or 0.0)))
     return rows
@@ -441,8 +479,8 @@ def run_daily_grid(bars_by_symbol: dict[str, list[dict]],
 def print_table(rows: list[dict]) -> None:
     header = (f"{'variant':34s} {'ISn':>4s} {'OOSn':>5s} {'OOS gross':>10s} "
               f"{'OOS net':>9s} {'OOS 95% CI':>19s} {'excess':>9s} {'exCIlo':>8s} "
-              f"{'PF':>5s} {'dd':>7s} {'exp':>6s} {'cost':>6s} {'live':>5s} "
-              f"{'promoted':>8s}")
+              f"{'PF':>5s} {'dd':>7s} {'exp':>6s} {'cost':>6s} {'stable':>6s} "
+              f"{'live':>5s} {'promoted':>8s}")
     print(header)
     print("-" * len(header))
     for row in rows:
@@ -466,13 +504,21 @@ def print_table(rows: list[dict]) -> None:
               f"{fmt(row.get('oos_drawdown_pct'), 1.0, '%'):>7s} "
               f"{fmt(row.get('oos_exposure_pct'), 1.0, '%'):>6s} "
               f"{fmt(row.get('oos_cost_drag_pct'), 1.0, '%'):>6s} "
+              f"{('yes' if row.get('stable') else 'no'):>6s} "
               f"{('yes' if row.get('live_equivalent') else 'no'):>5s} "
               f"{'yes' if row['validated'] else 'no':>8s}")
 
 
-def resolve_symbols(explicit: str | None, limit: int) -> list[str]:
+def resolve_symbols(explicit: str | None, limit: int,
+                    source: str = "snapshot") -> list[str]:
     if explicit:
         symbols = [item.strip().upper() for item in explicit.split(",") if item.strip()]
+    elif source == "database":
+        from app.database import stored_symbols
+
+        symbols = stored_symbols()
+        if not symbols:
+            raise ValueError("No stored bars; backfill the minute history first")
     else:
         symbols = [row["symbol"] for row in latest_universe_snapshot()
                    if row.get("selected")]
@@ -523,6 +569,13 @@ def main():
     parser.add_argument("--calibrate-costs", action="store_true",
                         help="Replace --cost-bps with the per-side cost implied by "
                              "realized adverse slippage on closed trades")
+    parser.add_argument("--universe-source", choices=["snapshot", "database"],
+                        default="snapshot",
+                        help="database builds the research universe from stored bars "
+                             "instead of today's ETF snapshot")
+    parser.add_argument("--splits", default=None,
+                        help="Comma-separated chronological split fractions, e.g. "
+                             "0.5,0.6,0.7; a variant is stable only if every split passes")
     parser.add_argument("--point-in-time-universe", action="store_true",
                         help="Only trade a symbol on sessions where its own trailing "
                              "price and dollar volume would have passed the live screen")
@@ -563,7 +616,7 @@ def main():
     if args.starting_equity is not None and args.starting_equity < 1_000:
         raise SystemExit("--starting-equity must be at least 1000")
     try:
-        symbols = resolve_symbols(args.symbols, args.max_symbols)
+        symbols = resolve_symbols(args.symbols, args.max_symbols, args.universe_source)
     except ValueError as exc:
         raise SystemExit(str(exc)) from exc
     init_db()
@@ -700,13 +753,23 @@ def main():
             persist=args.persist, min_oos_trades=args.min_oos_trades,
             confidence=settings.validation_confidence,
             regime_bars=regime_bars, benchmark_bars=benchmark_bars,
-            universe_by_session=universe_by_session)
+            universe_by_session=universe_by_session,
+            splits=_floats(args.splits) if args.splits else None)
 
     print_table(rows)
     promoted = [row for row in rows if row["validated"]]
     mandate_note = ("and out-of-sample excess return over the same-exposure benchmark "
                     "also above zero" if mandate == "relative"
                     else "only; absolute mandate ignores the benchmark test")
+    multi = [row for row in rows if len(row.get("splits") or []) > 1]
+    if multi:
+        print("\nby split (out-of-sample net per trade):")
+        for row in multi:
+            parts = "  ".join(
+                f"{item['split']:g} {item['net_pct']:+.3f}%"
+                f"({'pass' if item['passed'] else 'fail'})"
+                for item in row["splits"] if item.get("net_pct") is not None)
+            print(f"  {row['label']:34s} {parts}")
     print(f"\npromoted {len(promoted)} of {len(rows)} variants under the "
           f"{mandate} mandate (out-of-sample trade CI above zero, at least "
           f"{args.min_oos_trades} trades {mandate_note})")
