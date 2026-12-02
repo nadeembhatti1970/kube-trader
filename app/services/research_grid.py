@@ -117,6 +117,42 @@ def build_variants(spreads: list[float], rsis: list[float],
     return variants
 
 
+# Choices the live signal and execution paths implement. Anything else is a
+# simulator experiment and cannot be promoted to a live setting.
+LIVE_EQUIVALENT_DEFAULTS = {
+    "premise": "sma_crossover",
+    "exit_style": "signal",
+    "entry_fill": "next_open",
+    "signal_ranking": "none",
+    "relative_strength_bars": 0,
+    "atr_spread_multiple": 0.0,
+    "stop_atr_multiple": 0.0,
+    "min_hold_minutes": 0.0,
+    "exit_confirmation_spread_pct": 0.0,
+    "resample_minutes": 1,
+}
+
+
+def live_equivalent(config: dict, allow_regime: bool = False) -> bool:
+    """Report whether live code implements every choice this variant tested.
+
+    The intraday workers do not apply the regime filter, ranking, relative strength,
+    ATR thresholds or stops, passive fills, alternative premises, or the simulator's
+    hold and exit-confirmation gates, so a verdict on those settings describes the
+    simulator, not the bot.
+    """
+    for key, expected in LIVE_EQUIVALENT_DEFAULTS.items():
+        value = config.get(key, expected)
+        if isinstance(expected, float):
+            if abs(float(value) - expected) > 1e-12:
+                return False
+        elif value != expected:
+            return False
+    if not allow_regime and config.get("regime_filter_enabled"):
+        return False
+    return True
+
+
 def variant_label(variant: dict) -> str:
     suffix = "" if variant["exit_style"] == "signal" else f"|{variant['exit_style']}"
     premise = variant.get("premise", "sma_crossover")
@@ -215,9 +251,11 @@ def run_grid(bars_by_symbol: dict[str, list[dict]], sectors: dict[str, str],
         in_sample = result.get("in_sample") or {}
         mean = significance.get("mean")
         gross = mean + cost if mean is not None else None
+        equivalent = live_equivalent(config)
         validated = validation_verdict(
             significance, min_oos_trades, benchmark_relative,
             mandate=config.get("mandate", "relative"), trials=len(variants))
+        validated = validated and equivalent
         row = {
             "variant": variant,
             "label": variant_label(variant),
@@ -233,9 +271,16 @@ def run_grid(bars_by_symbol: dict[str, list[dict]], sectors: dict[str, str],
             "oos_excess_pct": benchmark_relative.get("mean_excess_pct"),
             "oos_excess_ci_low": benchmark_relative.get("ci_low_pct"),
             "oos_excess_ci_high": benchmark_relative.get("ci_high_pct"),
+            "oos_drawdown_pct": oos_metrics.get("max_drawdown_pct"),
+            "oos_turnover": oos_metrics.get("turnover_ratio"),
+            "oos_cost_drag_pct": oos_metrics.get("cost_drag_pct"),
+            "live_equivalent": equivalent,
             "validated": validated,
         }
-        if persist:
+        if persist and not equivalent:
+            log.warning("%s is a simulator-only configuration; not persisted",
+                        row["label"])
+        elif persist:
             candidate = _candidate_config(config)
             identity = validation_config_key(candidate)
             save_strategy_validation(
@@ -258,6 +303,27 @@ def run_grid(bars_by_symbol: dict[str, list[dict]], sectors: dict[str, str],
     rows.sort(key=lambda item: (
         item["oos_gross_pct"] is None, -(item["oos_gross_pct"] or 0.0)))
     return rows
+
+
+def realized_cost_bps() -> dict | None:
+    """Per-side cost implied by adverse slippage actually recorded on closed trades."""
+    from app.database import managed_fills
+    from app.trade_accounting import build_realized_trade_report
+
+    trades = build_realized_trade_report(managed_fills())["trades"]
+    rows = [trade for trade in trades
+            if trade.get("entry_adverse_slippage_bps") is not None
+            and trade.get("exit_adverse_slippage_bps") is not None
+            and (trade.get("quantity") or 0) > 0]
+    if not rows:
+        return None
+    quantity = sum(trade["quantity"] for trade in rows)
+    entry = sum(trade["entry_adverse_slippage_bps"] * trade["quantity"]
+                for trade in rows) / quantity
+    exit_side = sum(trade["exit_adverse_slippage_bps"] * trade["quantity"]
+                    for trade in rows) / quantity
+    return {"entry_bps": entry, "exit_bps": exit_side,
+            "per_side_bps": (entry + exit_side) / 2.0, "trades": len(rows)}
 
 
 def point_in_time_universe(symbols: list[str], days: int, settings) -> dict:
@@ -296,7 +362,7 @@ def build_daily_variants(regime_smas: list[int]) -> list[dict]:
 
 def _row_from_result(result: dict, label: str, variant: dict, cost: float,
                      min_oos_trades: int, mandate: str = "relative",
-                     trials: int = 1) -> dict:
+                     trials: int = 1, equivalent: bool = True) -> dict:
     out_of_sample = result.get("out_of_sample") or {}
     significance = out_of_sample.get("significance") or {}
     metrics = out_of_sample.get("metrics") or {}
@@ -319,7 +385,8 @@ def _row_from_result(result: dict, label: str, variant: dict, cost: float,
         "oos_excess_ci_low": benchmark_relative.get("ci_low_pct"),
         "validated": validation_verdict(
             significance, min_oos_trades, benchmark_relative, mandate=mandate,
-            trials=trials),
+            trials=trials) and equivalent,
+        "live_equivalent": equivalent,
         "result": result,
         "benchmark_relative": benchmark_relative,
     }
@@ -341,7 +408,8 @@ def run_daily_grid(bars_by_symbol: dict[str, list[dict]],
             result, str(variant.get("label", "daily")), variant,
             cost, min_oos_trades,
             mandate=base_config.get("mandate", "relative"),
-            trials=len(variants))
+            trials=len(variants),
+            equivalent=live_equivalent(config, allow_regime=True))
         if persist:
             identity = config_key(
                 "daily-swing-core", daily_validation_params(config))
@@ -371,9 +439,10 @@ def run_daily_grid(bars_by_symbol: dict[str, list[dict]],
 
 
 def print_table(rows: list[dict]) -> None:
-    header = (f"{'variant':40s} {'ISn':>4s} {'OOSn':>5s} {'OOS gross':>10s} "
+    header = (f"{'variant':34s} {'ISn':>4s} {'OOSn':>5s} {'OOS gross':>10s} "
               f"{'OOS net':>9s} {'OOS 95% CI':>19s} {'excess':>9s} {'exCIlo':>8s} "
-              f"{'PF':>5s} {'promoted':>8s}")
+              f"{'PF':>5s} {'dd':>7s} {'exp':>6s} {'cost':>6s} {'live':>5s} "
+              f"{'promoted':>8s}")
     print(header)
     print("-" * len(header))
     for row in rows:
@@ -388,9 +457,16 @@ def print_table(rows: list[dict]) -> None:
         excess_low = ("-" if row["oos_excess_ci_low"] is None
                       else f"{row['oos_excess_ci_low']:+.3f}")
         pf = "-" if row["oos_pf"] is None else f"{row['oos_pf']:.2f}"
-        print(f"{row['label']:40s} {row['is_trades']:4d} {row['oos_trades']:5d} "
+        def fmt(value, scale=1.0, suffix=""):
+            return "-" if value is None else f"{value * scale:+.2f}{suffix}"
+
+        print(f"{row['label']:34s} {row['is_trades']:4d} {row['oos_trades']:5d} "
               f"{gross:>10s} {net:>9s} {interval:>19s} {excess:>9s} "
               f"{excess_low:>8s} {pf:>5s} "
+              f"{fmt(row.get('oos_drawdown_pct'), 1.0, '%'):>7s} "
+              f"{fmt(row.get('oos_exposure_pct'), 1.0, '%'):>6s} "
+              f"{fmt(row.get('oos_cost_drag_pct'), 1.0, '%'):>6s} "
+              f"{('yes' if row.get('live_equivalent') else 'no'):>5s} "
               f"{'yes' if row['validated'] else 'no':>8s}")
 
 
@@ -444,6 +520,9 @@ def main():
     parser.add_argument("--atr-multiples", default=None,
                         help="Comma-separated ATR multiples, e.g. 1.5,2,3: require the "
                              "crossover spread to exceed the symbol's own volatility")
+    parser.add_argument("--calibrate-costs", action="store_true",
+                        help="Replace --cost-bps with the per-side cost implied by "
+                             "realized adverse slippage on closed trades")
     parser.add_argument("--point-in-time-universe", action="store_true",
                         help="Only trade a symbol on sessions where its own trailing "
                              "price and dollar volume would have passed the live screen")
@@ -593,6 +672,19 @@ def main():
                 raise SystemExit(
                     f"Not enough stored daily bars for regime symbol "
                     f"{args.regime_symbol}; backfill it first")
+        if args.calibrate_costs:
+            calibration = realized_cost_bps()
+            if calibration:
+                base_config["cost_bps_per_side"] = round(
+                    calibration["per_side_bps"], 4)
+                log.info(
+                    "Calibrated cost %.2f bps per side from %s closed trades "
+                    "(entry %.2f, exit %.2f)", calibration["per_side_bps"],
+                    calibration["trades"], calibration["entry_bps"],
+                    calibration["exit_bps"])
+            else:
+                log.warning("No slippage data to calibrate costs; keeping %.2f",
+                            base_config["cost_bps_per_side"])
         universe_by_session = None
         if args.point_in_time_universe:
             universe_by_session = point_in_time_universe(list(bars_by_symbol), 700, settings)

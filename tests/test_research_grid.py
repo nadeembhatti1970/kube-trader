@@ -256,3 +256,54 @@ class PointInTimeUniverseTests(unittest.TestCase):
             allowed = research_grid.point_in_time_universe(
                 ["AAPL"], 700, Settings(_env_file=None))
         self.assertEqual(allowed, {})
+
+class LiveEquivalenceTests(unittest.TestCase):
+    def base(self, **overrides):
+        return {"premise": "sma_crossover", "exit_style": "signal",
+                "entry_fill": "next_open", "signal_ranking": "none",
+                "relative_strength_bars": 0, "atr_spread_multiple": 0.0,
+                "stop_atr_multiple": 0.0, "min_hold_minutes": 0.0,
+                "exit_confirmation_spread_pct": 0.0, "resample_minutes": 1,
+                **overrides}
+
+    def test_the_live_configuration_is_live_equivalent(self):
+        self.assertTrue(research_grid.live_equivalent(self.base()))
+
+    def test_simulator_only_choices_fail_the_check(self):
+        for override in ({"premise": "gap_up"}, {"exit_style": "protective_only"},
+                         {"entry_fill": "passive_limit"}, {"signal_ranking": "spread"},
+                         {"relative_strength_bars": 30}, {"atr_spread_multiple": 2.0},
+                         {"stop_atr_multiple": 20.0}, {"min_hold_minutes": 15.0},
+                         {"exit_confirmation_spread_pct": 0.0015},
+                         {"resample_minutes": 5}):
+            with self.subTest(override=override):
+                self.assertFalse(research_grid.live_equivalent(self.base(**override)))
+
+    def test_regime_is_live_only_for_the_daily_path(self):
+        config = self.base(regime_filter_enabled=True)
+        self.assertFalse(research_grid.live_equivalent(config))
+        self.assertTrue(research_grid.live_equivalent(config, allow_regime=True))
+
+
+class CostCalibrationTests(unittest.TestCase):
+    def test_per_side_cost_is_quantity_weighted(self):
+        trades = [
+            {"quantity": 10.0, "entry_adverse_slippage_bps": 4.0,
+             "exit_adverse_slippage_bps": 2.0},
+            {"quantity": 30.0, "entry_adverse_slippage_bps": 8.0,
+             "exit_adverse_slippage_bps": 6.0},
+        ]
+        with patch("app.database.managed_fills", return_value=[]), \
+                patch("app.trade_accounting.build_realized_trade_report",
+                      return_value={"trades": trades}):
+            calibration = research_grid.realized_cost_bps()
+        self.assertAlmostEqual(calibration["entry_bps"], 7.0)
+        self.assertAlmostEqual(calibration["exit_bps"], 5.0)
+        self.assertAlmostEqual(calibration["per_side_bps"], 6.0)
+        self.assertEqual(calibration["trades"], 2)
+
+    def test_missing_slippage_returns_nothing(self):
+        with patch("app.database.managed_fills", return_value=[]), \
+                patch("app.trade_accounting.build_realized_trade_report",
+                      return_value={"trades": [{"quantity": 1.0}]}):
+            self.assertIsNone(research_grid.realized_cost_bps())
