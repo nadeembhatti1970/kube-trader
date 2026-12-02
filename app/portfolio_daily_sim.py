@@ -250,8 +250,8 @@ def simulate_daily_portfolio(bars_by_symbol: dict[str, list[dict]],
         raise ValueError(
             "starting_equity is required; pass the account equity, not a default")
     sectors = sectors or {}
-    if not 0.5 <= float(effective["split_fraction"]) <= 0.9:
-        raise ValueError("split_fraction must be between 0.5 and 0.9")
+    if not 0.5 <= float(effective["split_fraction"]) <= 1.0:
+        raise ValueError("split_fraction must be between 0.5 and 1.0")
     if float(effective["cost_bps_per_side"]) < 0:
         raise ValueError("cost_bps_per_side cannot be negative")
     regime_enabled = bool(effective["regime_filter_enabled"])
@@ -559,7 +559,11 @@ def simulate_daily_portfolio(bars_by_symbol: dict[str, list[dict]],
         }
 
     split_fraction = float(effective["split_fraction"])
-    split_index = min(max(int(len(days) * split_fraction), 1), len(days) - 1)
+    if split_fraction >= 1.0:
+        # A holdout run is entirely out-of-sample.
+        split_index = 0
+    else:
+        split_index = min(max(int(len(days) * split_fraction), 1), len(days) - 1)
     boundary = days[split_index]
     in_sample = segment(days[0], boundary,
                         equity_points[:split_index + 1],

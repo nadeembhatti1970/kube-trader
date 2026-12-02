@@ -14,6 +14,7 @@ Usage:
 import argparse
 import itertools
 import logging
+from datetime import date
 
 from app.database import (init_db, latest_account_snapshot, latest_universe_snapshot,
                           recent_bars, recent_daily_bars, save_strategy_validation)
@@ -233,7 +234,8 @@ def run_grid(bars_by_symbol: dict[str, list[dict]], sectors: dict[str, str],
              regime_bars: list[dict] | None = None,
              benchmark_bars: list[dict] | None = None,
              universe_by_session: dict | None = None,
-             splits: list[float] | None = None) -> list[dict]:
+             splits: list[float] | None = None,
+             holdout_ok: dict[str, bool] | None = None) -> list[dict]:
     """Evaluate variants across one or more chronological splits.
 
     With several splits a variant is stable only when every split's verdict passes;
@@ -281,6 +283,7 @@ def run_grid(bars_by_symbol: dict[str, list[dict]], sectors: dict[str, str],
         mean = significance.get("mean")
         gross = mean + cost if mean is not None else None
         stable = all(item["verdict"] for item in per_split)
+        holdout_passed = holdout_ok.get(variant_label(variant)) if holdout_ok else None
         if persist and equivalent:
             # A stored verdict only claims validated when every split passed.
             for item in per_split:
@@ -293,7 +296,7 @@ def run_grid(bars_by_symbol: dict[str, list[dict]], sectors: dict[str, str],
                     split_significance.get("mean"),
                     split_significance.get("ci_low"),
                     split_significance.get("ci_high"),
-                    bool(item["verdict"] and stable),
+                    bool(item["verdict"] and stable and holdout_passed is not False),
                     {
                         "basis": "out_of_sample",
                         "config": item["config"],
@@ -342,8 +345,9 @@ def run_grid(bars_by_symbol: dict[str, list[dict]], sectors: dict[str, str],
             "worst_split": worst["split"],
             "config_hash": worst.get("config_hash"),
             "stable": stable,
+            "holdout_passed": holdout_passed,
             "live_equivalent": equivalent,
-            "validated": stable and equivalent,
+            "validated": stable and equivalent and holdout_passed is not False,
         })
     rows.sort(key=lambda item: (
         item["oos_gross_pct"] is None, -(item["oos_gross_pct"] or 0.0)))
@@ -369,6 +373,29 @@ def realized_cost_bps() -> dict | None:
                     for trade in rows) / quantity
     return {"entry_bps": entry, "exit_bps": exit_side,
             "per_side_bps": (entry + exit_side) / 2.0, "trades": len(rows)}
+
+
+def split_by_window(bars_by_symbol: dict, start, end):
+    """Separate bars into (outside, inside) a holdout window."""
+    def stamp(bar):
+        value = bar.get("ts") or bar.get("day") or bar.get("time")
+        if isinstance(value, str):
+            return date.fromisoformat(value[:10])
+        return value.date() if hasattr(value, "date") else value
+
+    outside, inside = {}, {}
+    for symbol, bars in bars_by_symbol.items():
+        outside_rows, inside_rows = [], []
+        for bar in bars:
+            if start <= stamp(bar) < end:
+                inside_rows.append(bar)
+            else:
+                outside_rows.append(bar)
+        if outside_rows:
+            outside[symbol] = outside_rows
+        if inside_rows:
+            inside[symbol] = inside_rows
+    return outside, inside
 
 
 def point_in_time_universe(symbols: list[str], days: int, settings) -> dict:
@@ -442,7 +469,8 @@ def run_daily_grid(bars_by_symbol: dict[str, list[dict]],
                    base_config: dict, variants: list[dict], *,
                    persist: bool = False, min_oos_trades: int = 30,
                    confidence: float = 0.95,
-                   splits: list[float] | None = None) -> list[dict]:
+                   splits: list[float] | None = None,
+                   holdout_ok: dict[str, bool] | None = None) -> list[dict]:
     """Daily counterpart of run_grid, with the same stability rule."""
     fractions = [float(item) for item in
                  (splits or [base_config.get("split_fraction", 0.7)])]
@@ -482,7 +510,11 @@ def run_daily_grid(bars_by_symbol: dict[str, list[dict]],
                 for item in per_split],
             "worst_split": worst["split"],
             "stable": stable,
-            "validated": stable,
+            "holdout_passed": (holdout_ok.get(str(variant.get("label", "daily")))
+                               if holdout_ok else None),
+            "validated": stable and (holdout_ok.get(
+                str(variant.get("label", "daily"))) is not False
+                if holdout_ok else True),
         })
         if persist:
             for item in per_split:
@@ -520,7 +552,7 @@ def print_table(rows: list[dict]) -> None:
     header = (f"{'variant':34s} {'ISn':>4s} {'OOSn':>5s} {'OOS gross':>10s} "
               f"{'OOS net':>9s} {'OOS 95% CI':>19s} {'excess':>9s} {'exCIlo':>8s} "
               f"{'PF':>5s} {'dd':>7s} {'exp':>6s} {'cost':>6s} {'stable':>6s} "
-              f"{'live':>5s} {'promoted':>8s}")
+              f"{'hold':>5s} {'live':>5s} {'promoted':>8s}")
     print(header)
     print("-" * len(header))
     for row in rows:
@@ -545,6 +577,8 @@ def print_table(rows: list[dict]) -> None:
               f"{fmt(row.get('oos_exposure_pct'), 1.0, '%'):>6s} "
               f"{fmt(row.get('oos_cost_drag_pct'), 1.0, '%'):>6s} "
               f"{('yes' if row.get('stable') else 'no'):>6s} "
+              f"{(('yes' if row.get('holdout_passed') else 'no')
+                  if row.get('holdout_passed') is not None else '-'):>5s} "
               f"{('yes' if row.get('live_equivalent') else 'no'):>5s} "
               f"{'yes' if row['validated'] else 'no':>8s}")
 
@@ -616,6 +650,11 @@ def main():
                         default="snapshot",
                         help="database builds the research universe from stored bars "
                              "instead of today's ETF snapshot")
+    parser.add_argument("--holdout-start", default=None,
+                        help="ISO date; bars from here to --holdout-end are held out "
+                             "of tuning and checked once as confirmation")
+    parser.add_argument("--holdout-end", default=None,
+                        help="ISO end date (exclusive) of the holdout window")
     parser.add_argument("--splits", default=None,
                         help="Comma-separated chronological split fractions, e.g. "
                              "0.5,0.6,0.7; a variant is stable only if every split passes")
@@ -652,6 +691,15 @@ def main():
                         help="Store each verdict in strategy_validation")
     args = parser.parse_args()
     splits = _floats(args.splits) if args.splits else None
+    holdout = None
+    if args.holdout_start or args.holdout_end:
+        if not (args.holdout_start and args.holdout_end):
+            raise SystemExit("--holdout-start and --holdout-end must be given together")
+        holdout_start = date.fromisoformat(args.holdout_start)
+        holdout_end = date.fromisoformat(args.holdout_end)
+        if holdout_start >= holdout_end:
+            raise SystemExit("--holdout-start must be earlier than --holdout-end")
+        holdout = (holdout_start, holdout_end)
     if args.persist and (not splits or len(splits) < 2):
         raise SystemExit(
             "--persist requires --splits with at least two fractions: a single "
@@ -699,15 +747,31 @@ def main():
             settings, starting_equity, cost_bps=args.cost_bps,
             split_fraction=args.split_fraction, mandate=mandate)
         variants = build_daily_variants(regime_smas)
-        sectors = {symbol: sector_for_symbol(symbol, settings)
-                   for symbol in bars_by_symbol}
+        sectors_all = {symbol: sector_for_symbol(symbol, settings)
+                       for symbol in bars_by_symbol}
+        holdout_ok = None
+        if holdout:
+            tuning, held = split_by_window(bars_by_symbol, *holdout)
+            if not held:
+                raise SystemExit("The holdout window contains no stored bars")
+            held_rows = run_daily_grid(
+                held, regime_bars, sectors_all, base_config, variants,
+                min_oos_trades=args.min_oos_trades,
+                confidence=settings.validation_confidence, splits=[1.0])
+            holdout_ok = {str(row["variant"].get("label", "daily")):
+                          bool(row["validated"]) for row in held_rows}
+            log.info("Holdout %s..%s: %s of %s variants pass",
+                     holdout[0], holdout[1], sum(holdout_ok.values()), len(holdout_ok))
+            bars_by_symbol = tuning
+        sectors = {symbol: sectors_all[symbol] for symbol in bars_by_symbol}
         log.info("Running %s daily variants over %s symbols and %s bars",
                  len(variants), len(bars_by_symbol),
                  sum(len(rows) for rows in bars_by_symbol.values()))
         rows = run_daily_grid(
             bars_by_symbol, regime_bars, sectors, base_config, variants,
             persist=args.persist, min_oos_trades=args.min_oos_trades,
-            confidence=settings.validation_confidence, splits=splits)
+            confidence=settings.validation_confidence, splits=splits,
+            holdout_ok=holdout_ok)
     else:
         days = args.days if args.days is not None else 12000
         bars_by_symbol = {}
@@ -810,8 +874,23 @@ def main():
                     if session in historical}
             log.info("Constituent history: %s snapshots, %s sessions covered",
                      len(snapshots), len(universe_by_session))
-        sectors = {symbol: sector_for_symbol(symbol, settings)
-                   for symbol in bars_by_symbol}
+        sectors_all = {symbol: sector_for_symbol(symbol, settings)
+                       for symbol in bars_by_symbol}
+        holdout_ok = None
+        if holdout:
+            tuning, held = split_by_window(bars_by_symbol, *holdout)
+            if not held:
+                raise SystemExit("The holdout window contains no stored bars")
+            held_rows = run_grid(
+                held, sectors_all, base_config, variants,
+                min_oos_trades=args.min_oos_trades,
+                confidence=settings.validation_confidence, splits=[1.0],
+                benchmark_bars=benchmark_bars)
+            holdout_ok = {row["label"]: bool(row["validated"]) for row in held_rows}
+            log.info("Holdout %s..%s: %s of %s variants pass",
+                     holdout[0], holdout[1], sum(holdout_ok.values()), len(holdout_ok))
+            bars_by_symbol = tuning
+        sectors = {symbol: sectors_all[symbol] for symbol in bars_by_symbol}
         log.info("Running %s variants over %s symbols and %s bars",
                  len(variants), len(bars_by_symbol),
                  sum(len(rows) for rows in bars_by_symbol.values()))
@@ -820,7 +899,8 @@ def main():
             persist=args.persist, min_oos_trades=args.min_oos_trades,
             confidence=settings.validation_confidence,
             regime_bars=regime_bars, benchmark_bars=benchmark_bars,
-            universe_by_session=universe_by_session, splits=splits)
+            universe_by_session=universe_by_session, splits=splits,
+            holdout_ok=holdout_ok)
 
     print_table(rows)
     promoted = [row for row in rows if row["validated"]]

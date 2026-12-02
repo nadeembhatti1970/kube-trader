@@ -508,8 +508,8 @@ def simulate_portfolio(bars_by_symbol: dict[str, list[dict]], config: dict | Non
         raise ValueError("opening_range_minutes must be at least 1")
     if int(effective["resample_minutes"]) < 1:
         raise ValueError("resample_minutes must be at least 1")
-    if not 0.5 <= float(effective["split_fraction"]) <= 0.9:
-        raise ValueError("split_fraction must be between 0.5 and 0.9")
+    if not 0.5 <= float(effective["split_fraction"]) <= 1.0:
+        raise ValueError("split_fraction must be between 0.5 and 1.0")
 
     frames = {}
     for symbol, bars in bars_by_symbol.items():
@@ -942,8 +942,12 @@ def simulate_portfolio(bars_by_symbol: dict[str, list[dict]], config: dict | Non
         }
 
     split_fraction = float(effective["split_fraction"])
-    split_index = min(max(int(len(timestamps) * split_fraction), 1),
-                      len(timestamps) - 1)
+    if split_fraction >= 1.0:
+        # A holdout run is entirely out-of-sample: no warmup segment is scored.
+        split_index = 0
+    else:
+        split_index = min(max(int(len(timestamps) * split_fraction), 1),
+                          len(timestamps) - 1)
     boundary = timestamps[split_index]
     in_sample = segment(timestamps[0], boundary,
                         equity_points[:split_index + 1], exposures[:split_index + 1])

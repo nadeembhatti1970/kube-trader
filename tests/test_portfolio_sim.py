@@ -163,10 +163,16 @@ class PortfolioSimulationTests(unittest.TestCase):
         self.assertEqual(out_of_sample["trades"], 0)
 
     def test_split_fraction_outside_the_supported_range_is_rejected(self):
-        for value in (0.4, 0.95):
+        for value in (0.4, 1.05):
             with self.assertRaises(ValueError):
                 simulate_portfolio({"AAPL": bars_from(breakout_path())},
                                    {**BASE, "split_fraction": value})
+
+    def test_split_fraction_of_one_scores_everything_out_of_sample(self):
+        result = simulate_portfolio({"AAPL": bars_from(breakout_path())},
+                                    {**BASE, "split_fraction": 1.0})
+        self.assertEqual(result["in_sample"]["significance"]["n"], 0)
+        self.assertGreater(result["out_of_sample"]["significance"]["n"], 0)
 
     def test_opening_range_breakout_enters_after_the_range(self):
         window = [100.5] * 15

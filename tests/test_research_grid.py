@@ -355,3 +355,35 @@ class UniverseSourceTests(unittest.TestCase):
         with patch("app.database.stored_symbols", return_value=[]):
             with self.assertRaises(ValueError):
                 research_grid.resolve_symbols(None, 10, "database")
+
+class HoldoutTests(unittest.TestCase):
+    def bars(self):
+        from datetime import date, datetime, timezone
+        rows = []
+        for day in (date(2024, 3, 1), date(2024, 6, 3), date(2025, 3, 3)):
+            rows.append({"ts": datetime(day.year, day.month, day.day, 14, 30,
+                                        tzinfo=timezone.utc), "open": 100.0,
+                         "high": 101.0, "low": 99.0, "close": 100.0})
+        return {"AAPL": rows}
+
+    def test_window_separates_inside_and_outside(self):
+        from datetime import date
+        outside, inside = research_grid.split_by_window(
+            self.bars(), date(2024, 1, 1), date(2025, 1, 1))
+        self.assertEqual(len(outside["AAPL"]), 1)
+        self.assertEqual(len(inside["AAPL"]), 2)
+
+    def test_failed_holdout_blocks_promotion(self):
+        variants = [{"min_spread_pct": 0.001, "min_buy_rsi": 55.0,
+                     "fast_bars": 5, "slow_bars": 20, "exit_style": "signal"}]
+        with patch.object(research_grid, "simulate_portfolio",
+                          return_value=fake_result(0.20, 40, 0.05, 0.40)):
+            blocked = research_grid.run_grid(
+                {"AAPL": []}, {}, BASE, variants, min_oos_trades=30,
+                holdout_ok={research_grid.variant_label(variants[0]): False})
+            allowed = research_grid.run_grid(
+                {"AAPL": []}, {}, BASE, variants, min_oos_trades=30,
+                holdout_ok={research_grid.variant_label(variants[0]): True})
+        self.assertFalse(blocked[0]["validated"])
+        self.assertFalse(blocked[0]["holdout_passed"])
+        self.assertTrue(allowed[0]["validated"])
