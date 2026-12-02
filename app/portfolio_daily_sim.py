@@ -185,12 +185,17 @@ def _regime_series(bars: list[dict], period: int) -> tuple[list[date], list[bool
 
 
 def _regime_allows(days: list[date], values: list[bool | None], day: date) -> bool:
-    """Use the latest regime observation strictly before the session being traded."""
+    """Use the latest regime observation strictly before the session being traded.
+
+    Fails closed: a session the regime series cannot cover is not traded, matching the
+    live signal path. Failing open here silently disabled the filter for every session
+    before the regime history began.
+    """
     index = bisect_left(days, day) - 1
     if index < 0:
-        return True  # insufficient regime history; do not block entries
+        return False
     value = values[index]
-    return True if value is None else bool(value)
+    return False if value is None else bool(value)
 
 
 def _metrics(equity_points: list[tuple[date, float]], exposures: list[float],
@@ -346,7 +351,7 @@ def simulate_daily_portfolio(bars_by_symbol: dict[str, list[dict]],
             if not action or action[0] != "buy" or symbol in positions:
                 continue
             pending.pop(symbol, None)
-            if not _regime_allows(regime_days, regime_values, day):
+            if regime_enabled and not _regime_allows(regime_days, regime_values, day):
                 continue
             pool = action[1]
             bar = frame["bars"][index]

@@ -113,10 +113,10 @@ class DailySimulationTests(unittest.TestCase):
         days = [date(2026, 1, 5), date(2026, 1, 6)]
         values = [True, False]
 
-        self.assertTrue(_regime_allows(days, values, date(2026, 1, 5)))
+        self.assertFalse(_regime_allows(days, values, date(2026, 1, 5)))
         self.assertTrue(_regime_allows(days, values, date(2026, 1, 6)))
         self.assertFalse(_regime_allows(days, values, date(2026, 1, 7)))
-        self.assertTrue(_regime_allows([date(2026, 1, 5)], [None], date(2026, 1, 6)))
+        self.assertFalse(_regime_allows([date(2026, 1, 5)], [None], date(2026, 1, 6)))
 
     def test_residual_positions_are_rejected(self):
         self.assertFalse(_meaningful_quantity(0, 49))
@@ -151,3 +151,15 @@ class DailySimulationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class DailyRegimeFailClosedTests(unittest.TestCase):
+    def test_session_before_the_regime_series_is_not_traded(self):
+        from datetime import date
+
+        from app.portfolio_daily_sim import _regime_allows
+
+        days = [date(2025, 1, 2)]
+        self.assertFalse(_regime_allows(days, [True], date(2024, 12, 31)))
+        self.assertTrue(_regime_allows(days, [True], date(2025, 1, 3)))
+        self.assertFalse(_regime_allows([date(2025, 1, 2)], [None], date(2025, 1, 3)))
+
