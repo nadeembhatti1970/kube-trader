@@ -126,6 +126,9 @@ def main():
                         help="Bar size to backfill (default minute)")
     parser.add_argument("--symbols", default=None,
                         help="Comma-separated symbols; defaults to the selected universe")
+    parser.add_argument("--stored-symbols", action="store_true",
+                        help="Use every symbol already present in bars, so the research "
+                             "universe stays fresh regardless of today's selection")
     parser.add_argument("--batch-symbols", type=int, default=10,
                         help="Symbols per Alpaca request (default 10)")
     parser.add_argument("--feed", default=settings.alpaca_data_feed,
@@ -147,7 +150,14 @@ def main():
         raise SystemExit("--days must be at least 1")
     init_db()
     try:
-        symbols = resolve_symbols(args.symbols, settings.etf_max_holdings)
+        if args.stored_symbols:
+            from app.database import stored_symbols
+
+            symbols = stored_symbols()
+            if not symbols:
+                raise SystemExit("No stored bars; run a full backfill first")
+        else:
+            symbols = resolve_symbols(args.symbols, settings.etf_max_holdings)
     except ValueError as exc:
         raise SystemExit(str(exc)) from exc
     feed = DataFeed.SIP if args.feed.lower() == "sip" else DataFeed.IEX

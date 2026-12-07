@@ -164,3 +164,22 @@ class BackfillRunTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class StoredSymbolsCliTests(unittest.TestCase):
+    def run_main(self, argv, stored):
+        with patch("app.database.stored_symbols", return_value=stored), \
+                patch.object(backfill, "backfill", return_value=0) as run, \
+                patch.object(backfill, "init_db"), \
+                patch.object(backfill.settings, "alpaca_api_key", "key"), \
+                patch.object(backfill.settings, "alpaca_secret_key", "secret"), \
+                patch("sys.argv", ["backfill", *argv]):
+            backfill.main()
+        return run
+
+    def test_stored_symbols_uses_the_database_universe(self):
+        run = self.run_main(["--stored-symbols", "--timeframe", "day"], ["AAPL", "MSFT"])
+        self.assertEqual(run.call_args.args[1], ["AAPL", "MSFT"])
+
+    def test_empty_database_stops_with_a_message(self):
+        with self.assertRaises(SystemExit):
+            self.run_main(["--stored-symbols"], [])

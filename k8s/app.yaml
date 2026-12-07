@@ -54,7 +54,7 @@ data:
   REGIME_SMA: "200"
   SIGNAL_FAST_BARS: "5"
   SIGNAL_SLOW_BARS: "20"
-  SIGNAL_MIN_SPREAD_PCT: "0.002"
+  SIGNAL_MIN_SPREAD_PCT: "0.0015"
   SIGNAL_MIN_BUY_RSI: "55"
   SWING_ATR_PERIOD: "14"
   SWING_ATR_MULTIPLE: "2.0"
@@ -353,3 +353,39 @@ spec:
             - name: backups
               persistentVolumeClaim:
                 claimName: kube-trader-backups
+---
+# Daily top-up of the research daily history through yesterday's close.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: kube-trader-backfill
+  namespace: kube-trader
+spec:
+  schedule: "0 22 * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      template:
+        spec:
+          restartPolicy: Never
+          containers:
+            - name: backfill
+              image: kube-trader:latest
+              command:
+                - sh
+                - -c
+                - |
+                  set -eu
+                  start=$(date -u -d "30 days ago" +%Y-%m-%d)
+                  end=$(date -u +%Y-%m-%d)
+                  python -m app.services.backfill --timeframe day --feed sip \
+                    --stored-symbols --batch-symbols 10 --start "$start" --end "$end"
+              envFrom:
+                - configMapRef: {name: kube-trader-config}
+                - secretRef: {name: kube-trader-secrets}
+              resources:
+                requests: {cpu: 50m, memory: 128Mi}
+                limits: {cpu: 500m, memory: 512Mi}

@@ -155,6 +155,10 @@ Deletes validation verdicts written under older schemes. The schema-versioned ha
 
 Trade reports group closed slices by entry app version as well as effective strategy/risk configuration. Orders record configured risk controls and the calculated order sizing; trades without recorded provenance remain `unknown` and are not backfilled from current settings.
 
+### Keeping research data current
+
+The chart installs a daily backfill CronJob (22:00 UTC) that tops up `daily_bars` for every symbol already stored (`--stored-symbols`) across the last 30 days, using SIP through yesterday's close — SIP refuses the current session, so the window ends at today's 00:00 UTC. Without it the research history drifts: it had stopped at 2026-11-30 while live regime checks continued reading the provider, so research was blind to the last week while trading was not.
+
 ### Backups and restore
 
 The chart installs a nightly `pg_dump` CronJob (`BACKUP_SCHEDULE`, default 03:00 UTC) that writes `kube-trader-<stamp>.sql.gz` to a dedicated `-backups` PVC and deletes dumps older than `retentionDays` (14). Redis is not dumped: it carries transient streams, and positions, orders and validation records all live in PostgreSQL.
@@ -262,7 +266,7 @@ The chart defaults to paper mode with execution and new entries enabled. For an 
 | `STOP_LOSS_PCT` / `TAKE_PROFIT_PCT` | `0.02` / `0.04` | Default bracket exit distances |
 | `INTRADAY_ALLOCATION_PCT` / `SWING_ALLOCATION_PCT` / `CORE_ALLOCATION_PCT` | `0.20` / `0.30` / `0.50` | Virtual portfolio pool targets; must sum to 1.0 |
 | `SIGNAL_FAST_BARS` / `SIGNAL_SLOW_BARS` | `5` / `20` | SMA periods, in minute bars |
-| `SIGNAL_MIN_SPREAD_PCT` / `SIGNAL_MIN_BUY_RSI` | `0.001` / `55` (deploy files set `0.002` / `65`) | An intraday buy needs the fast SMA at least this fraction above the slow SMA and RSI(14) at or above this level. An unconfirmed crossover is consumed rather than retried: a fresh crossover starts with the fast SMA next to the slow one, so retrying would let almost every crossover eventually enter once the spread widened, which is not the rule the simulator tests. Sell crossovers are never filtered. Set `0` / `0` for the previous behaviour |
+| `SIGNAL_MIN_SPREAD_PCT` / `SIGNAL_MIN_BUY_RSI` | `0.001` / `55` (deploy files set `0.0015` / `65`) | An intraday buy needs the fast SMA at least this fraction above the slow SMA and RSI(14) at or above this level. An unconfirmed crossover is consumed rather than retried: a fresh crossover starts with the fast SMA next to the slow one, so retrying would let almost every crossover eventually enter once the spread widened, which is not the rule the simulator tests. Sell crossovers are never filtered. Set `0` / `0` for the previous behaviour |
 | `SWING_ATR_PERIOD` / `SWING_ATR_MULTIPLE` | `14` / `2.0` | Daily ATR stop distance for swing orders |
 | `CORE_STOP_LOSS_PCT` | `0.20` | Core GTC protective stop distance (20% default) |
 | `BACKTEST_COST_BPS` / `BACKTEST_TRAIN_FRACTION` | `5` / `0.70` | Research endpoint's estimated one-way costs and chronological train split |
