@@ -1,7 +1,7 @@
 replicaCount: 1
 image:
   repository: kube-trader
-  tag: sha-559468369227b1f880e5898d46e57f8c5081015f
+  tag: sha-a29ff55fd82d2ebe3eb4af99d88de175a7c95800
   pullPolicy: IfNotPresent
 service:
   type: ClusterIP
