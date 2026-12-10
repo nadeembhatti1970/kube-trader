@@ -157,7 +157,7 @@ Trade reports group closed slices by entry app version as well as effective stra
 
 ### Keeping research data current
 
-The chart installs a daily backfill CronJob (22:00 UTC) that tops up `daily_bars` for every symbol already stored (`--stored-symbols`) across the last 30 days, using SIP through yesterday's close — SIP refuses the current session, so the window ends at today's 00:00 UTC. Without it the research history drifts: it had stopped at 2026-11-30 while live regime checks continued reading the provider, so research was blind to the last week while trading was not.
+The chart installs a daily backfill CronJob (22:00 UTC) that rebuilds `daily_bars` for every symbol already stored (`--stored-symbols`) **plus the regime and passive-core symbols**, across **1000 calendar days** (~690 sessions) so SMA200 and the 100-day regime stay computable and a database reset can rebuild the history. SIP history is licensed with a 15-minute delay, so the query ends 20 minutes before now: the session that closed an hour earlier is included and the current session is not. Without it the research history drifts: it had stopped at 2026-11-30 while live regime checks continued reading the provider, so research was blind to the last week while trading was not.
 
 ### Backups and restore
 

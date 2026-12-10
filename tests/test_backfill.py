@@ -178,7 +178,9 @@ class StoredSymbolsCliTests(unittest.TestCase):
 
     def test_stored_symbols_uses_the_database_universe(self):
         run = self.run_main(["--stored-symbols", "--timeframe", "day"], ["AAPL", "MSFT"])
-        self.assertEqual(run.call_args.args[1], ["AAPL", "MSFT"])
+        expected = sorted({"AAPL", "MSFT", backfill.settings.regime_symbol.upper(),
+                           backfill.settings.core_index_symbol.upper()})
+        self.assertEqual(run.call_args.args[1], expected)
 
     def test_empty_database_stops_with_a_message(self):
         with self.assertRaises(SystemExit):

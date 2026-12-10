@@ -27,7 +27,7 @@ class Settings(BaseSettings):
     max_sector_exposure_pct: float = 0.25
     intraday_flatten_minutes: int = 0
     intraday_entry_cutoff_minutes: int = 0
-    intraday_entry_start_minutes: int = 5
+    intraday_entry_start_minutes: int = 1
     intraday_daily_loss_limit_pct: float = 0.0025
     symbol_loss_cooldown_seconds: int = 0
     symbol_daily_loss_limit: float = 0.0

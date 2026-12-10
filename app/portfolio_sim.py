@@ -36,7 +36,7 @@ DEFAULT_CONFIG = {
     "max_open_positions": 20,
     "max_shares_per_order": 100,
     "fractional_shares": True,
-    "intraday_entry_start_minutes": 5,
+    "intraday_entry_start_minutes": 1,
     "intraday_entry_cutoff_minutes": 30,
     "intraday_flatten_minutes": 10,
     "min_hold_minutes": 0,

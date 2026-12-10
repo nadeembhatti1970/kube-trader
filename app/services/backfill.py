@@ -156,6 +156,12 @@ def main():
             symbols = stored_symbols()
             if not symbols:
                 raise SystemExit("No stored bars; run a full backfill first")
+            # The regime and passive-core symbols are not necessarily traded, so
+            # they can be absent from the stored bar table. Always include them:
+            # the regime filter and core sleeve need their daily history, and a
+            # missing regime symbol silently fails the filter closed.
+            extras = {settings.regime_symbol, settings.core_index_symbol}
+            symbols = sorted(set(symbols) | {item.upper() for item in extras if item})
         else:
             symbols = resolve_symbols(args.symbols, settings.etf_max_holdings)
     except ValueError as exc:

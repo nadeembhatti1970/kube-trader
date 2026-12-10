@@ -29,12 +29,22 @@ spec:
                 - -c
                 - |
                   set -eu
-                  start=$(date -u -d "{{ .Values.backfill.days }} days ago" +%Y-%m-%d)
-                  end=$(date -u +%Y-%m-%d)
+                  # Daily bars are upserted, so a long lookback is cheap and
+                  # rebuilds the SMA regs after a database reset. SIP history is
+                  # licensed with a 15-minute delay, so end 20 minutes back: the
+                  # session that closed an hour earlier is still included.
+                  end=$(date -u -d "20 minutes ago" +%Y-%m-%dT%H:%M:%SZ)
+                  # The regime and core symbols are listed explicitly because
+                  # the deployed image may predate the --stored-symbols union.
                   python -m app.services.backfill --timeframe day \
                     --feed {{ .Values.backfill.feed }} --stored-symbols \
                     --batch-symbols {{ .Values.backfill.batchSymbols }} \
-                    --start "$start" --end "$end"
+                    --days {{ .Values.backfill.days }} --end "$end"
+                  python -m app.services.backfill --timeframe day \
+                    --feed {{ .Values.backfill.feed }} \
+                    --symbols {{ .Values.config.regimeSymbol }} \
+                    --batch-symbols 1 --days {{ .Values.backfill.days }} \
+                    --end "$end"
               envFrom:
                 - configMapRef:
                     name: {{ include "kube-trader.fullname" . }}
