@@ -332,7 +332,7 @@ spec:
           restartPolicy: Never
           containers:
             - name: backup
-              image: postgres:16-alpine
+              image: postgres:19-alpine
               command:
                 - sh
                 - -c
