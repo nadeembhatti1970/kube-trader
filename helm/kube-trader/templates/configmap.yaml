@@ -46,6 +46,7 @@ data:
   EXECUTION_MAX_WORKERS: {{ .Values.config.executionMaxWorkers | quote }}
   ENTRY_ORDER_TYPE: {{ .Values.config.entryOrderType | quote }}
   ENTRY_LIMIT_OFFSET_BPS: {{ .Values.config.entryLimitOffsetBps | quote }}
+  ENTRY_MAX_DRIFT_BPS: {{ .Values.config.entryMaxDriftBps | quote }}
   LIMIT_ORDER_TIMEOUT_SECONDS: {{ .Values.config.limitOrderTimeoutSeconds | quote }}
   FRACTIONAL_SHARES_ENABLED: {{ .Values.config.fractionalSharesEnabled | quote }}
   FRACTIONAL_QTY_DECIMALS: {{ .Values.config.fractionalQtyDecimals | quote }}

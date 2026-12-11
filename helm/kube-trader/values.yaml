@@ -81,6 +81,9 @@ config:
   executionMaxWorkers: "4"
   entryOrderType: market
   entryLimitOffsetBps: "10"
+  # Skip an intraday entry when the live price has already run this far past
+  # the signal bar close (pathological-move guard, 0 disables).
+  entryMaxDriftBps: "75"
   limitOrderTimeoutSeconds: "15"
   fractionalSharesEnabled: "true"
   fractionalQtyDecimals: "4"

@@ -125,7 +125,7 @@ class PlaceEntryGuardTests(unittest.TestCase):
             "reconciliation": {"allocations": {"intraday": {"remaining": 20_000.0}}},
         }
 
-    def run_entry(self, client=None, **overrides):
+    def run_entry(self, client=None, latest_price=None, **overrides):
         defaults = {
             "intraday_entry_start_minutes": 0,
             "intraday_entry_cutoff_minutes": 0,
@@ -141,12 +141,38 @@ class PlaceEntryGuardTests(unittest.TestCase):
                    for key, value in defaults.items()]
         patches.append(patch("app.services.execution.reserve_order", return_value=True))
         patches.append(patch("app.services.execution.update_order"))
+        # The drift guard reads a live quote; unit tests supply one explicitly.
+        patches.append(patch("app.services.execution.latest_trade_price",
+                             return_value=latest_price))
         for patcher in patches:
             patcher.start()
             self.addCleanup(patcher.stop)
         return execution.place_entry(
             client or FakeClient(), self.event, "signal-1", object(), [],
             self.risk)
+
+    def recording_client(self):
+        class RecordingClient(FakeClient):
+            def __init__(self):
+                self.requests = []
+
+            def submit_order(self, request):
+                self.requests.append(request)
+                return super().submit_order(request)
+
+        return RecordingClient()
+
+    def test_drift_guard_skips_an_entry_that_has_run_away(self):
+        client = self.recording_client()
+        with self.assertLogs("execution", level="WARNING") as captured:
+            self.run_entry(client=client, latest_price=self.event["price"] * 1.02)
+        self.assertEqual(client.requests, [])
+        self.assertIn("above the signal reference", captured.output[0])
+
+    def test_ordinary_entry_drift_is_allowed(self):
+        client = self.recording_client()
+        self.run_entry(client=client, latest_price=self.event["price"] * 1.003)
+        self.assertEqual(len(client.requests), 1)
 
     def test_burst_limit_blocks_the_entry_without_reserving_an_order(self):
         with patch("app.services.execution.entry_count_since", return_value=3), \

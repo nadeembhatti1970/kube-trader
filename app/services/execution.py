@@ -12,6 +12,9 @@ from zoneinfo import ZoneInfo
 
 import httpx
 from alpaca.common.exceptions import APIError
+from alpaca.data.enums import DataFeed
+from alpaca.data.historical import StockHistoricalDataClient
+from alpaca.data.requests import StockLatestTradeRequest
 from alpaca.trading.client import TradingClient
 from alpaca.trading.enums import OrderClass, OrderSide, OrderType, QueryOrderStatus, TimeInForce
 from alpaca.trading.requests import (GetOrderByIdRequest, GetOrdersRequest, LimitOrderRequest,
@@ -50,6 +53,9 @@ NY = ZoneInfo("America/New_York")
 POOL_WEIGHTS = {"intraday": 0.10, "swing": 0.30, "core": 0.60}
 RISK_VIEW_LOCK = threading.Lock()
 RISK_VIEW = {"value": None, "captured_at": 0.0}
+# Lazily created so importing the worker does not open a data connection.
+DATA_CLIENT = None
+DATA_CLIENT_LOCK = threading.Lock()
 # Session opening equity from a one-minute portfolio history (~3.5s); fixed per session.
 SESSION_BASELINE = {"session_date": None, "value": None}
 # The account snapshot write costs ~1.6s and only feeds reporting.
@@ -1004,6 +1010,36 @@ def cached_risk_view(client_api: TradingClient, max_age_seconds: float | None = 
         return value
 
 
+def entry_drift_bps(reference: float, observed: float | None) -> float | None:
+    """Adverse move from the signal reference to the observed price, in bps."""
+    if observed is None or reference <= 0:
+        return None
+    return (observed - reference) / reference * 10_000.0
+
+
+def latest_trade_price(symbol: str) -> float | None:
+    """Best-effort real-time price for the entry-drift guard (IEX feed).
+
+    Returns None when the quote is unavailable; the guard then fails open rather
+    than blocking every entry on a data hiccup.
+    """
+    global DATA_CLIENT
+    try:
+        if DATA_CLIENT is None:
+            with DATA_CLIENT_LOCK:
+                if DATA_CLIENT is None:
+                    DATA_CLIENT = StockHistoricalDataClient(
+                        settings.alpaca_api_key, settings.alpaca_secret_key)
+        trades = DATA_CLIENT.get_stock_latest_trade(
+            StockLatestTradeRequest(symbol_or_symbols=[symbol], feed=DataFeed.IEX))
+        trade = trades.get(symbol) if hasattr(trades, "get") else trades[symbol]
+        return float(trade.price)
+    except Exception:
+        log.warning("Could not read the latest trade for %s; drift guard skipped",
+                    symbol, exc_info=True)
+        return None
+
+
 def build_entry_request(symbol: str, qty, price: float, stop_price: float,
                         take_profit_price: float | None, client_order_id: str,
                         pool: str, force_market: bool = False,
@@ -1326,6 +1362,14 @@ def place_entry(client_api: TradingClient, event: dict, signal_id: str,
     price = float(event["price"])
     if price <= 0:
         return False
+    if pool == "intraday" and settings.entry_max_drift_bps > 0:
+        drift = entry_drift_bps(price, latest_trade_price(symbol))
+        if drift is not None and drift > settings.entry_max_drift_bps:
+            log.warning(
+                "Ignoring intraday entry for %s: price is %.1f bps above the signal "
+                "reference (ENTRY_MAX_DRIFT_BPS %.1f)",
+                symbol, drift, settings.entry_max_drift_bps)
+            return False
     equity = risk["equity"]
     allocation = risk["reconciliation"]["allocations"][pool]
     sector = sector_for_symbol(symbol, settings)

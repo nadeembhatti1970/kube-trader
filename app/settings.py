@@ -77,6 +77,10 @@ class Settings(BaseSettings):
     execution_max_workers: int = 4
     entry_order_type: str = "market"
     entry_limit_offset_bps: float = 10.0
+    # Skip an intraday entry when the live price has already run this far past the
+    # signal bar close. 0 disables the guard; it is a pathological-move backstop,
+    # not a filter for ordinary entry drift.
+    entry_max_drift_bps: float = 75.0
     limit_order_timeout_seconds: float = 15.0
     fractional_shares_enabled: bool = True
     fractional_qty_decimals: int = 4
@@ -140,6 +144,7 @@ def strategy_config(settings: Settings | None = None, event: dict | None = None)
         "backtest_cost_bps": current.backtest_cost_bps,
         "intraday_allocation_pct": current.intraday_allocation_pct,
         "risk_controls": {
+            "entry_max_drift_bps": current.entry_max_drift_bps,
             "configured_max_trade_risk_pct": current.max_trade_risk_pct,
             "effective_max_trade_risk_pct": min(current.max_trade_risk_pct, 0.01),
             "max_portfolio_open_risk_pct": current.max_portfolio_open_risk_pct,

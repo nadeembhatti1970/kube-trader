@@ -624,3 +624,18 @@ class HandleSignalEntryGateTests(unittest.TestCase):
 
         self.assertTrue(handled)
         place_entry.assert_called_once()
+
+
+class EntryDriftGuardTests(unittest.TestCase):
+    def test_drift_is_measured_against_the_signal_reference(self):
+        self.assertAlmostEqual(execution.entry_drift_bps(330.62, 331.70), 32.67, places=2)
+        self.assertLess(execution.entry_drift_bps(447.10, 447.41), 7.0)
+
+    def test_favourable_or_missing_price_is_not_adverse(self):
+        self.assertLess(execution.entry_drift_bps(100.0, 99.5), 0)
+        self.assertIsNone(execution.entry_drift_bps(100.0, None))
+        self.assertIsNone(execution.entry_drift_bps(0.0, 100.0))
+
+    def test_configured_guard_boundary(self):
+        self.assertLess(execution.entry_drift_bps(100.0, 100.5), 75.0)
+        self.assertGreater(execution.entry_drift_bps(100.0, 101.0), 75.0)
