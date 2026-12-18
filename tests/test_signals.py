@@ -216,3 +216,42 @@ class CrossoverConfirmationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DailyBarSourceTests(unittest.TestCase):
+    def setUp(self):
+        signals.DAILY_CACHE.clear()
+
+    def stored(self, count):
+        start = datetime(2026, 1, 1)
+        return [{"time": (start + timedelta(days=index)).date().isoformat(),
+                 "open": 100.0, "high": 101.0, "low": 99.0,
+                 "close": 100.0 + index, "volume": 1000}
+                for index in range(count)]
+
+    def test_stored_history_is_preferred_over_the_provider(self):
+        with patch.object(signals, "recent_daily_bars", return_value=self.stored(30)), \
+                patch.object(signals, "get_daily_bars") as provider, \
+                patch.object(signals.settings, "regime_sma", 5):
+            bars = signals.daily_bars_for_signal("SPY")
+        self.assertEqual(len(bars), 30)
+        provider.assert_not_called()
+
+    def test_short_stored_history_falls_back_to_the_provider(self):
+        with patch.object(signals, "recent_daily_bars", return_value=self.stored(3)), \
+                patch.object(signals, "get_daily_bars",
+                             return_value=self.stored(40)) as provider, \
+                patch.object(signals.settings, "regime_sma", 5):
+            bars = signals.daily_bars_for_signal("SPY")
+        self.assertEqual(len(bars), 40)
+        provider.assert_called_once()
+
+    def test_stored_read_failure_falls_back_to_the_provider(self):
+        with patch.object(signals, "recent_daily_bars",
+                          side_effect=RuntimeError("db down")), \
+                patch.object(signals, "get_daily_bars",
+                             return_value=self.stored(25)) as provider, \
+                patch.object(signals.settings, "regime_sma", 5):
+            bars = signals.daily_bars_for_signal("SPY")
+        self.assertEqual(len(bars), 25)
+        provider.assert_called_once()

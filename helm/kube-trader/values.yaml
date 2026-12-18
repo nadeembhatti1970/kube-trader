@@ -92,7 +92,10 @@ config:
   fractionalSharesEnabled: "true"
   fractionalQtyDecimals: "4"
   fractionalFillTimeoutSeconds: "10"
-  minEntryBarCoveragePct: "0"
+  # Percent (0-100) of expected session minutes that must have a stored bar for
+  # the symbol before an intraday entry. IEX skips minutes on thin names; 70
+  # blocks the worst feeds without rejecting normal early-session sparsity.
+  minEntryBarCoveragePct: "70"
   # Active trading is enabled: the gate is off, so the sleeves trade their configured
   # signals even though no stored verdict currently passes. Flip to "true" to trade
   # only validated configurations.

@@ -8,8 +8,8 @@ from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
 from app.database import (horizon_strategy_state, init_db, recent_closes,
-                          save_horizon_strategy_state, save_strategy_state,
-                          strategy_is_above)
+                          recent_daily_bars, save_horizon_strategy_state,
+                          save_strategy_state, strategy_is_above)
 from app.market_data import get_daily_bars
 from app.settings import get_settings
 from app.streams import BAR_STREAM, SIGNAL_STREAM, client, ensure_group, publish, read_group
@@ -43,13 +43,32 @@ def entry_confirmed(fast: float, slow: float, rsi_value: float) -> bool:
 
 
 def daily_bars_for_signal(symbol: str) -> list[dict]:
-    """Fetch/cache completed daily bars; exclude today's still-forming candle."""
+    """Completed daily bars, preferring PostgreSQL over the market-data provider.
+
+    The nightly backfill keeps `daily_bars` complete, so stored history is the
+    primary source and a provider outage no longer fails the regime closed for
+    the session. The provider is used only when the stored series is too short
+    for swing/regime evaluation or the read fails.
+    """
     today = datetime.now(NY).date()
     now = time.monotonic()
     cached = DAILY_CACHE.get(symbol)
     if cached and cached["session"] == today:
         if cached["bars"] is not None or now - cached["attempted_at"] < 900:
             return cached["bars"] or []
+    minimum = max(21, settings.regime_sma + 1)
+    try:
+        stored = [bar for bar in recent_daily_bars(symbol, 400)
+                  if date.fromisoformat(bar["time"]) < today]
+    except Exception:
+        stored = []
+        log.exception("Could not read stored daily bars for %s", symbol)
+    if len(stored) >= minimum:
+        DAILY_CACHE[symbol] = {"session": today, "attempted_at": now, "bars": stored}
+        return stored
+    if stored:
+        log.info("Stored daily bars for %s are short (%s < %s); using the provider",
+                 symbol, len(stored), minimum)
     try:
         fetched = get_daily_bars(symbol, max(260, settings.regime_sma + 60), settings)
         bars = [bar for bar in fetched if date.fromisoformat(bar["time"]) < today]
