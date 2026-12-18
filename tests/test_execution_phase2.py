@@ -147,7 +147,8 @@ class LimitFallbackTests(unittest.TestCase):
     def test_unfilled_limit_is_cancelled_then_marketed(self):
         client = FakeLimitClient(["canceled"])
         order = SimpleNamespace(id="limit-1", status="new", filled_qty=None)
-        with patch.object(execution.settings, "limit_order_timeout_seconds", 0.0):
+        with patch.object(execution.settings, "limit_order_timeout_seconds", 0.0), \
+                patch.object(execution.settings, "limit_order_fallback_market", True):
             result = execution.await_fill_or_fallback(
                 client, order, "AAPL", 10, 98.0, 104.0, "intraday", "kt-1")
 
@@ -155,6 +156,18 @@ class LimitFallbackTests(unittest.TestCase):
         self.assertEqual(len(client.submitted), 1)
         self.assertEqual(client.submitted[0].type.value, "market")
         self.assertEqual(result.id, "fallback")
+
+    def test_unfilled_limit_is_skipped_when_fallback_is_disabled(self):
+        client = FakeLimitClient(["canceled"])
+        order = SimpleNamespace(id="limit-1", status="new", filled_qty=None)
+        with patch.object(execution.settings, "limit_order_timeout_seconds", 0.0), \
+                patch.object(execution.settings, "limit_order_fallback_market", False):
+            result = execution.await_fill_or_fallback(
+                client, order, "AAPL", 10, 98.0, 104.0, "intraday", "kt-1")
+
+        self.assertEqual(client.cancelled, ["limit-1"])
+        self.assertEqual(client.submitted, [])
+        self.assertEqual(result.id, "limit-1")
 
     def test_order_still_live_after_cancel_is_not_duplicated(self):
         client = FakeLimitClient(["new"])

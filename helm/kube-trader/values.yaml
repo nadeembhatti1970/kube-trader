@@ -60,9 +60,10 @@ config:
   regimeSma: "100"
   signalFastBars: "5"
   signalSlowBars: "20"
-  # 0.002 gave PF 2.13 but only ~0.4 entries a day, which left the sleeve dormant.
-  # 0.0015 roughly doubles frequency for PF 1.63 on the same 377-session sample.
-  signalMinSpreadPct: "0.0015"
+  # Live execution cost is ~37 bps round trip (entry 23 + exit 14) against a
+  # research assumption of 10, so 0.0015 selects moves too small to pay for
+  # themselves. 0.002 had PF 2.13 vs 1.63 at 0.0015 on the 377-session sample.
+  signalMinSpreadPct: "0.002"
   # Paper research candidate: the RSI 65 filter has the strongest out-of-sample edge.
   signalMinBuyRsi: "65"
   swingAtrPeriod: "14"
@@ -79,11 +80,14 @@ config:
   executionLatencyWarnSeconds: "30"
   riskViewTtlSeconds: "5"
   executionMaxWorkers: "4"
-  entryOrderType: market
-  entryLimitOffsetBps: "10"
-  # Skip an intraday entry when the live price has already run this far past
-  # the signal bar close (pathological-move guard, 0 disables).
-  entryMaxDriftBps: "75"
+  # Cost-control pilot: a marketable limit at signal reference + 15 bps, with no
+  # market fallback. The exchange enforces the maximum entry drift instead of the
+  # IEX-based drift guard, which cannot see fast moves reliably.
+  entryOrderType: marketable_limit
+  entryLimitOffsetBps: "15"
+  limitOrderFallbackMarket: "false"
+  # Redundant while limit entries are active; kept as a backstop for market mode.
+  entryMaxDriftBps: "0"
   limitOrderTimeoutSeconds: "15"
   fractionalSharesEnabled: "true"
   fractionalQtyDecimals: "4"

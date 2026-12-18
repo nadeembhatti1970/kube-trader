@@ -1129,6 +1129,11 @@ def await_fill_or_fallback(client_api: TradingClient, order, symbol: str, qty,
             "Limit order %s for %s is still live after the fallback timeout; leaving it "
             "instead of submitting a second entry", order.id, symbol)
         return current
+    if not settings.limit_order_fallback_market:
+        log.warning(
+            "Limit entry for %s did not fill within %.0fs; fallback disabled, skipping",
+            symbol, max(settings.limit_order_timeout_seconds, 0.0))
+        return current
     remaining = qty - float(getattr(current, "filled_qty", None) or 0.0)
     fallback_qty = (round(remaining, settings.fractional_qty_decimals)
                     if fractional else int(remaining))

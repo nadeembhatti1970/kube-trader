@@ -82,6 +82,10 @@ class Settings(BaseSettings):
     # not a filter for ordinary entry drift.
     entry_max_drift_bps: float = 75.0
     limit_order_timeout_seconds: float = 15.0
+    # When false, an unfilled marketable-limit entry is cancelled and skipped
+    # instead of being chased with a market order. This turns the limit price
+    # into an exchange-enforced maximum entry drift.
+    limit_order_fallback_market: bool = True
     fractional_shares_enabled: bool = True
     fractional_qty_decimals: int = 4
     fractional_fill_timeout_seconds: float = 10.0
@@ -145,6 +149,7 @@ def strategy_config(settings: Settings | None = None, event: dict | None = None)
         "intraday_allocation_pct": current.intraday_allocation_pct,
         "risk_controls": {
             "entry_max_drift_bps": current.entry_max_drift_bps,
+            "limit_order_fallback_market": current.limit_order_fallback_market,
             "configured_max_trade_risk_pct": current.max_trade_risk_pct,
             "effective_max_trade_risk_pct": min(current.max_trade_risk_pct, 0.01),
             "max_portfolio_open_risk_pct": current.max_portfolio_open_risk_pct,

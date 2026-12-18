@@ -728,11 +728,15 @@ def risk_status():
 
 @app.post("/admin/positions/{symbol}/adopt", dependencies=[Depends(require_admin)])
 def adopt_position(symbol: str, pool: str = Query(...),
-                   note: str | None = Query(default=None)):
+                   note: str | None = Query(default=None),
+                   force: bool = Query(default=False)):
     """Assign an existing broker position to a bot pool without placing any order.
 
     This is how a bot-created position that lost its provenance becomes managed again;
-    it never adopts or alters unrelated holdings automatically.
+    it never adopts or alters unrelated holdings automatically. A core position whose
+    existing stop is far tighter than the core default is refused unless `force` is
+    set, because stop repair never widens an existing stop and the position would be
+    managed at the wrong distance.
     """
     if pool not in {"intraday", "swing", "core"}:
         raise HTTPException(status_code=400, detail="pool must be intraday, swing, or core")
@@ -746,6 +750,30 @@ def adopt_position(symbol: str, pool: str = Query(...),
         if ticker not in held:
             raise HTTPException(
                 status_code=404, detail=f"{ticker} is not a current broker position")
+        if pool == "core" and not force:
+            position = next(item for item in snapshot["positions"]
+                            if item["symbol"] == ticker)
+            avg_entry = float(position.get("avg_entry_price") or 0.0)
+            stops = [
+                float(order.get("stop_price"))
+                for order in (snapshot.get("open_orders") or [])
+                if order.get("symbol") == ticker
+                and str(order.get("side", "")).lower() == "sell"
+                and "stop" in str(order.get("type") or order.get("order_type") or "").lower()
+                and order.get("stop_price")
+                and 0 < float(order["stop_price"]) < avg_entry
+            ]
+            if avg_entry > 0 and stops:
+                existing_pct = (avg_entry - max(stops)) / avg_entry
+                if existing_pct < settings.core_stop_loss_pct * 0.5:
+                    raise HTTPException(
+                        status_code=409,
+                        detail=(
+                            f"{ticker} has a protective stop {existing_pct:.1%} below entry, "
+                            f"far tighter than the core default "
+                            f"{settings.core_stop_loss_pct:.0%}. Stop repair never widens an "
+                            "existing stop; re-place it at the core distance or pass "
+                            "force=true to adopt anyway."))
         save_position_assignment(ticker, pool, note)
         return {
             "symbol": ticker,

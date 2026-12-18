@@ -66,6 +66,24 @@ class TradeReportMetadataTests(unittest.TestCase):
         self.assertEqual(missing.status_code, 404)
         self.assertEqual(invalid.status_code, 400)
 
+    def test_core_adoption_refuses_a_stop_far_tighter_than_core(self):
+        snapshot = {
+            "positions": [{"symbol": "COST", "avg_entry_price": 100.0}],
+            "open_orders": [{"symbol": "COST", "side": "sell", "type": "stop",
+                             "stop_price": 98.0}],
+        }
+        client = TestClient(main.app)
+        with patch.object(main, "latest_account_snapshot", return_value=snapshot), \
+                patch.object(main, "save_position_assignment") as save:
+            refused = client.post("/admin/positions/COST/adopt", params={"pool": "core"})
+            forced = client.post("/admin/positions/COST/adopt",
+                                 params={"pool": "core", "force": True})
+
+        self.assertEqual(refused.status_code, 409)
+        self.assertIn("tighter than the core default", refused.json()["detail"])
+        self.assertEqual(forced.status_code, 200)
+        save.assert_called_once_with("COST", "core", None)
+
     def test_strategy_provenance_records_effective_risk_controls(self):
         configured = Settings(
             _env_file=None,

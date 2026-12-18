@@ -135,6 +135,7 @@ class PlaceEntryGuardTests(unittest.TestCase):
             "symbol_loss_cooldown_seconds": 0,
             "symbol_daily_loss_limit": 0.0,
             "min_entry_notional": 100.0,
+            "entry_max_drift_bps": 75.0,
         }
         defaults.update(overrides)
         patches = [patch.object(execution.settings, key, value)
