@@ -19,6 +19,10 @@ log = logging.getLogger("signals")
 settings = get_settings()
 NY = ZoneInfo("America/New_York")
 DAILY_CACHE: dict[str, dict] = {}
+# A stored series that stops updating is worse than a provider fetch: it would
+# quietly freeze the regime on old prices. Seven calendar days tolerates long
+# weekends and holidays while catching a missed weekly backfill.
+DAILY_BAR_MAX_AGE_DAYS = 7
 # Signals are evaluated on completed one-minute bars, so the reference price is only
 # knowable one minute after the bar opens. Execution latency is measured from there.
 SIGNAL_BAR_SECONDS = 60
@@ -64,9 +68,13 @@ def daily_bars_for_signal(symbol: str) -> list[dict]:
         stored = []
         log.exception("Could not read stored daily bars for %s", symbol)
     if len(stored) >= minimum:
-        DAILY_CACHE[symbol] = {"session": today, "attempted_at": now, "bars": stored}
-        return stored
-    if stored:
+        latest = date.fromisoformat(stored[-1]["time"])
+        if (today - latest).days <= DAILY_BAR_MAX_AGE_DAYS:
+            DAILY_CACHE[symbol] = {"session": today, "attempted_at": now, "bars": stored}
+            return stored
+        log.warning("Stored daily bars for %s are stale (last %s); using the provider",
+                    symbol, latest)
+    elif stored:
         log.info("Stored daily bars for %s are short (%s < %s); using the provider",
                  symbol, len(stored), minimum)
     try:

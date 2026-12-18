@@ -222,9 +222,10 @@ class DailyBarSourceTests(unittest.TestCase):
     def setUp(self):
         signals.DAILY_CACHE.clear()
 
-    def stored(self, count):
-        start = datetime(2026, 1, 1)
-        return [{"time": (start + timedelta(days=index)).date().isoformat(),
+    def stored(self, count, end=None):
+        end = end or (datetime.now(signals.NY).date() - timedelta(days=1))
+        start = end - timedelta(days=count - 1)
+        return [{"time": (start + timedelta(days=index)).isoformat(),
                  "open": 100.0, "high": 101.0, "low": 99.0,
                  "close": 100.0 + index, "volume": 1000}
                 for index in range(count)]
@@ -244,6 +245,17 @@ class DailyBarSourceTests(unittest.TestCase):
                 patch.object(signals.settings, "regime_sma", 5):
             bars = signals.daily_bars_for_signal("SPY")
         self.assertEqual(len(bars), 40)
+        provider.assert_called_once()
+
+    def test_stale_stored_history_falls_back_to_the_provider(self):
+        stale_end = datetime.now(signals.NY).date() - timedelta(days=30)
+        with patch.object(signals, "recent_daily_bars",
+                          return_value=self.stored(30, end=stale_end)), \
+                patch.object(signals, "get_daily_bars",
+                             return_value=self.stored(25)) as provider, \
+                patch.object(signals.settings, "regime_sma", 5):
+            bars = signals.daily_bars_for_signal("SPY")
+        self.assertEqual(len(bars), 25)
         provider.assert_called_once()
 
     def test_stored_read_failure_falls_back_to_the_provider(self):
